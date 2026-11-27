@@ -14,7 +14,7 @@ ${C_BOLD}nebula${C_RESET} – home server toolkit
 
   ${C_BOLD}Setup${C_RESET}
     deploy [opts]        run the installer again (safe to repeat). opts: --reconfigure,
-                         --only base,users,nas,docker,stack,dockermgr  --skip ...
+                         --only base,users,tailscale,nas,docker,stack,dockermgr  --skip ...
     update               pull the latest nebula from git, then deploy
     config               edit /etc/nebula/nebula.conf
     wire [app ...]       re-run app auto-configuration (after claiming Plex, etc.)
@@ -64,6 +64,10 @@ case $cmd in
         printf '  %soffline%s  %-28s //%s/%s  (locked)\n' "$C_RED" "$C_RESET" "$mp" "$NAS_HOST" "$remote"
       fi
     done < <(nas_shares)
+    if command -v tailscale >/dev/null 2>&1; then
+      printf '\n%sTailscale%s\n  %s\n' "$C_BOLD" "$C_RESET" \
+        "$(tailscale status --self --peers=false 2>/dev/null | head -1 || echo 'not connected')"
+    fi
     printf '\n%sContainers%s\n' "$C_BOLD" "$C_RESET"
     nebula_compose ps --format 'table {{.Name}}\t{{.Status}}\t{{.Ports}}' ;;
   up)       need_root up "$@"; load_config; nebula_compose up -d "$@" ;;

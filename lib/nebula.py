@@ -1208,6 +1208,11 @@ def cmd_summary() -> None:
     print(_c("1", "Login for every app:"), f"user '{app_user()}'",
           "(NPM/Immich: " + app_email() + ")",
           "password from APP_PASSWORD" if env("APP_PASSWORD") else "password: run `nebula secrets`")
+    if truthy(env("TAILSCALE", "no")) and shutil.which("tailscale"):
+        r = subprocess.run(["tailscale", "status", "--self", "--peers=false"], capture_output=True, text=True)
+        parts = r.stdout.split()
+        if r.returncode == 0 and len(parts) > 1:
+            print(f"  Over Tailscale: http://{parts[1]}:<port> or http://{parts[0]}:<port> from any of your devices")
     if is_on("plex") and not S.get("PLEX_TOKEN"):
         print(f"  Plex is not claimed yet: open http://{env('HOST_IP')}:32400/web, sign in, then run `nebula wire plex sonarr radarr lidarr`")
     if is_on("prowlarr"):

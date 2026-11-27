@@ -106,11 +106,26 @@ DOMAIN=""
 CLOUDFLARE_DNS_API_TOKEN=""        # optional: wildcard Let's Encrypt cert via Cloudflare DNS challenge
 NPM_CREATE_PROXY_HOSTS="yes"
 
+# ---- Tailscale ----------------------------------------------------------------
+# Installs Tailscale on the host so every app is reachable from your devices at
+# http://<TS_HOSTNAME>:<port> (or the 100.x address), without opening ports.
+TAILSCALE="no"
+TS_AUTHKEY=""                      # tskey-auth-... from https://login.tailscale.com/admin/settings/keys
+                                   # blank = the installer prints a login link to click
+TS_HOSTNAME=""                     # blank = the server's hostname
+TS_ADVERTISE_ROUTES=""             # "auto" = share this server's LAN (e.g. reach the NAS remotely),
+                                   # or CIDRs like "192.168.1.0/24"; approve them in the admin console
+TS_EXIT_NODE="no"                  # "yes" = offer this server as an exit node
+TS_SSH="no"                        # "yes" = enable Tailscale SSH
+TS_EXTRA_ARGS=""                   # extra flags for the first `tailscale up`
+
 # ---- dockermgr-web ----------------------------------------------------------
 # Set ONE of these. A repo is cloned to $NEBULA_HOME/dockermgr-web and its
 # install.sh (or compose file) is run; an image is run as a stack service.
-DOCKERMGR_WEB_REPO=""
+DOCKERMGR_WEB_REPO=""              # e.g. https://github.com/<you>/dockermgr-web.git
 DOCKERMGR_WEB_REF="main"
+DOCKERMGR_WEB_TOKEN=""             # only for a PRIVATE GitHub repo: fine-grained token with
+                                   # read-only "Contents" access to that one repo
 DOCKERMGR_WEB_IMAGE=""
 DOCKERMGR_WEB_PORT="8090"          # host port (image mode); the container port is DOCKERMGR_WEB_CONTAINER_PORT
 DOCKERMGR_WEB_CONTAINER_PORT="8080"

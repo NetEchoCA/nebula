@@ -20,7 +20,8 @@ WIZARD_VARS=(
   QBIT_VPN VPN_SERVICE_PROVIDER VPN_TYPE WIREGUARD_PRIVATE_KEY WIREGUARD_ADDRESSES
   OPENVPN_USER OPENVPN_PASSWORD SERVER_COUNTRIES
   USENET_HOST USENET_PORT USENET_SSL USENET_USERNAME USENET_PASSWORD USENET_CONNECTIONS
-  DOMAIN CLOUDFLARE_DNS_API_TOKEN DOCKERMGR_WEB_REPO DOCKERMGR_WEB_IMAGE
+  DOMAIN CLOUDFLARE_DNS_API_TOKEN DOCKERMGR_WEB_REPO DOCKERMGR_WEB_TOKEN DOCKERMGR_WEB_IMAGE
+  TAILSCALE TS_AUTHKEY TS_ADVERTISE_ROUTES TS_SSH
 )
 
 run_wizard() {
@@ -118,9 +119,21 @@ run_wizard() {
     [[ -n $DOMAIN ]] && ask_secret CLOUDFLARE_DNS_API_TOKEN "Cloudflare API token for a wildcard cert (blank = skip)"
   fi
 
+  printf '\n%s-- Tailscale --%s\n' "$C_BOLD" "$C_RESET" >/dev/tty
+  ask_yn TAILSCALE "Join this server to your Tailscale network?"
+  if [[ $TAILSCALE == yes ]]; then
+    ask_secret TS_AUTHKEY "Tailscale auth key (blank = click a login link during install)"
+    ask TS_ADVERTISE_ROUTES "Share your LAN over Tailscale? (auto / CIDRs / blank = no)"
+    ask_yn TS_SSH "Enable Tailscale SSH?"
+  fi
+
   printf '\n%s-- dockermgr-web --%s\n' "$C_BOLD" "$C_RESET" >/dev/tty
   ask DOCKERMGR_WEB_REPO "dockermgr-web git repo URL (blank = skip)"
-  [[ -z $DOCKERMGR_WEB_REPO ]] && ask DOCKERMGR_WEB_IMAGE "...or dockermgr-web docker image (blank = skip)"
+  if [[ -n $DOCKERMGR_WEB_REPO ]]; then
+    ask_secret DOCKERMGR_WEB_TOKEN "GitHub token if the repo is private (blank = public repo)"
+  else
+    ask DOCKERMGR_WEB_IMAGE "...or dockermgr-web docker image (blank = skip)"
+  fi
 
   write_config
 }

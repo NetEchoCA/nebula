@@ -2,7 +2,7 @@
 # Step: dockermgr – install dockermgr-web.
 #
 #   DOCKERMGR_WEB_IMAGE set -> runs as a service in the nebula stack (handled by the stack step)
-#   DOCKERMGR_WEB_REPO set  -> cloned to $NEBULA_HOME/dockermgr-web, then the first of these runs:
+#   DOCKERMGR_WEB_REPO set  -> (with DOCKERMGR_WEB_TOKEN for a private GitHub repo) cloned to $NEBULA_HOME/dockermgr-web, then the first of these runs:
 #                              install.sh | deploy.sh | docker compose up -d --build
 
 step_dockermgr() {
@@ -20,13 +20,18 @@ step_dockermgr() {
     return 0
   fi
 
-  local dir="$NEBULA_HOME/dockermgr-web" ref="${DOCKERMGR_WEB_REF:-main}"
+  local dir="$NEBULA_HOME/dockermgr-web" ref="${DOCKERMGR_WEB_REF:-main}" auth=()
+  if [[ -n ${DOCKERMGR_WEB_TOKEN:-} ]]; then
+    # Token is passed per command only; it is never written to .git/config.
+    auth=(-c "http.extraHeader=Authorization: Basic $(printf 'x-access-token:%s' "$DOCKERMGR_WEB_TOKEN" | base64 -w0)")
+  fi
   if [[ -d $dir/.git ]]; then
-    git -C "$dir" fetch --quiet origin "$ref"
+    git "${auth[@]}" -C "$dir" fetch --quiet origin "$ref" || { warn "dockermgr-web: git fetch failed"; return 0; }
     git -C "$dir" checkout --quiet "$ref" 2>/dev/null || true
     git -C "$dir" reset --quiet --hard "origin/$ref"
   else
-    git clone --quiet --branch "$ref" "$DOCKERMGR_WEB_REPO" "$dir"
+    git "${auth[@]}" clone --quiet --branch "$ref" "$DOCKERMGR_WEB_REPO" "$dir" \
+      || { warn "dockermgr-web: cannot clone $DOCKERMGR_WEB_REPO (private repo? set DOCKERMGR_WEB_TOKEN)"; return 0; }
   fi
   chown -R "$PUID:$PGID" "$dir"
 

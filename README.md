@@ -28,10 +28,11 @@ nebula deploy
 |---|---|
 | `base` | apt upgrade, base packages, hostname, timezone, unattended security upgrades, installs the `nebula` command |
 | `users` | creates the **stack admin** (`ADMIN_USER`, default `nebula`) and your personal admins (`SUDO_USERS`, e.g. `netecho`) with sudo + docker; optional SSH keys from GitHub |
+| `tailscale` | optional (`TAILSCALE=yes`): installs Tailscale, joins your tailnet (auth key or a login link), can share your LAN as a subnet route, act as an exit node, enable Tailscale SSH |
 | `nas` | writes `~nebula/.smbcredentials`, a managed block in `/etc/fstab`, **locks the mountpoints**, mounts the shares, creates the folder layout, installs the mount guard |
 | `docker` | Docker Engine + compose plugin from Docker's apt repo, log rotation |
 | `stack` | renders `/opt/nebula/stack`, pre-seeds app configs, pulls and starts the containers, wires the apps together, generates Homepage |
-| `dockermgr` | installs dockermgr-web from `DOCKERMGR_WEB_REPO` or `DOCKERMGR_WEB_IMAGE` |
+| `dockermgr` | installs dockermgr-web from `DOCKERMGR_WEB_REPO` (public, or private with `DOCKERMGR_WEB_TOKEN`) or `DOCKERMGR_WEB_IMAGE` |
 
 Run individual steps with `nebula deploy --only nas,stack` or skip some with `--skip dockermgr`.
 To run it unattended, use `deploy.sh | sh -s -- --config https://…/my.conf` (a file path works too).
@@ -112,6 +113,11 @@ This repo is its own website. The `CNAME` file tells GitHub Pages to serve it at
 5. Set `NEBULA_REPO` at the top of `deploy.sh` to your repo's clone URL.
 
 Test it with `curl -fsSL https://nebula.netecho.ca/deploy.sh | head`.
+
+## Setting up the repos
+
+See [docs/repo-setup.md](docs/repo-setup.md). It covers the GitHub repos for nebula and dockermgr-web, GitHub Pages,
+the Cloudflare record, and pointing nebula at dockermgr-web.
 
 ## Development
 
