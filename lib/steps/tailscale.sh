@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Step: tailscale – optional. Installs Tailscale on the host and joins your tailnet.
 #
-# By default the server is also a SUBNET ROUTER for your LAN (TS_ADVERTISE_ROUTES=auto):
-# from any tailnet device you use the normal LAN addresses – http://192.168.1.50:8989,
-# the NAS at 192.168.1.137, the printer – exactly as if you were at home. Homepage links
-# already use LAN IPs, so they work remotely too.
+# Optionally (TS_ADVERTISE_ROUTES=auto or CIDRs) the server is also a SUBNET ROUTER for
+# your LAN: from any tailnet device you use the normal LAN addresses – http://192.168.1.50:8989,
+# the NAS at 192.168.1.137, the printer – as if you were at home. Off by default: only one
+# machine per LAN needs to advertise it (e.g. nova already does on the home LAN).
+# Re-running with it turned off withdraws a previously advertised route.
 #
 # A subnet route only works once it is approved. nebula approves it for you when either
 #   * TS_API_KEY is set (approved through the Tailscale API), or

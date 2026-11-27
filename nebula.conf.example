@@ -107,15 +107,18 @@ CLOUDFLARE_DNS_API_TOKEN=""        # optional: wildcard Let's Encrypt cert via C
 NPM_CREATE_PROXY_HOSTS="yes"
 
 # ---- Tailscale ----------------------------------------------------------------
-# Installs Tailscale on the host and (by default) makes it a subnet router for
-# your LAN, so from any tailnet device you use the normal LAN IPs – the apps at
-# http://192.168.1.x:<port>, the NAS, anything else at home. See docs/tailscale.md.
+# Installs Tailscale on the host. Optionally the server can also be a subnet
+# router for your LAN, so tailnet devices use the normal LAN IPs (apps at
+# http://192.168.1.x:<port>, the NAS, ...). Only one machine per LAN needs to do
+# that – leave it off if another server (e.g. nova) already advertises the LAN.
+# See docs/tailscale.md.
 TAILSCALE="no"
 TS_AUTHKEY=""                      # tskey-auth-... from https://login.tailscale.com/admin/settings/keys
                                    # blank = the installer prints a login link to click
 TS_HOSTNAME=""                     # blank = the server's hostname
-TS_ADVERTISE_ROUTES="auto"         # "auto" = this server's LAN subnet (detected), or CIDRs like
-                                   # "192.168.1.0/24,192.168.20.0/24"; blank = no subnet routing
+TS_ADVERTISE_ROUTES=""             # blank = no subnet routing (default)
+                                   # "auto" = this server's LAN subnet (detected), or CIDRs like
+                                   # "192.168.1.0/24,192.168.20.0/24"
 TS_TAGS=""                         # e.g. "tag:nebula" – lets a tailnet autoApprover approve the routes
 TS_API_KEY=""                      # optional API access token: nebula approves the routes itself
 TS_EXIT_NODE="no"                  # "yes" = also offer this server as an exit node

@@ -125,8 +125,16 @@ run_wizard() {
     ask_secret TS_AUTHKEY "Tailscale auth key (blank = click a login link during install)"
     local lan; derive_config
     lan="$(python3 -c 'import ipaddress,sys; print(ipaddress.ip_interface(sys.argv[1]).network)' "$HOST_CIDR" 2>/dev/null || true)"
-    ask TS_ADVERTISE_ROUTES "Advertise your LAN${lan:+ ($lan)} so LAN IPs work over Tailscale? (auto / CIDRs / none)"
-    [[ ${TS_ADVERTISE_ROUTES,,} == none ]] && TS_ADVERTISE_ROUTES=""
+    local share=no
+    [[ -n $TS_ADVERTISE_ROUTES ]] && share=yes
+    info "Only one machine needs to advertise a LAN. Say no if another server (e.g. nova) already does."
+    ask_yn share "Make this server a subnet router for your LAN${lan:+ ($lan)}?"
+    if [[ $share == yes ]]; then
+      [[ -n $TS_ADVERTISE_ROUTES ]] || TS_ADVERTISE_ROUTES=auto
+      ask TS_ADVERTISE_ROUTES "Subnets to advertise (auto = $lan, or CIDRs comma separated)"
+    else
+      TS_ADVERTISE_ROUTES=""
+    fi
     if [[ -n $TS_ADVERTISE_ROUTES ]]; then
       ask_secret TS_API_KEY "Tailscale API access token to approve the route automatically (blank = approve in admin console)"
     fi

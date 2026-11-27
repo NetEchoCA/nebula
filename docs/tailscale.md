@@ -1,8 +1,9 @@
 # Tailscale: use your LAN IPs from anywhere
 
-With `TAILSCALE=yes`, nebula makes the server a **subnet router** for your home LAN
-(`TS_ADVERTISE_ROUTES="auto"` detects it, e.g. `192.168.1.0/24`). From your phone or laptop on the
-tailnet you then use the same addresses as at home:
+With `TAILSCALE=yes`, nebula joins the server to your tailnet. **Subnet routing is opt-in.** Set
+`TS_ADVERTISE_ROUTES="auto"` (it detects the subnet, e.g. `192.168.1.0/24`) or say yes in the wizard,
+and the server becomes a **subnet router** for its LAN. From your phone or laptop on the tailnet you then use
+the same addresses as at home:
 
 - `http://192.168.1.50:3000` for Homepage. Every Homepage link already uses the LAN IP.
 - `\\192.168.1.137\media` for the NAS.
@@ -10,6 +11,11 @@ tailnet you then use the same addresses as at home:
 
 LAN devices see this traffic coming from the server's LAN IP (Tailscale's default SNAT), so they need no
 changes.
+
+**Only one machine per LAN needs to do this.** On the home LAN nova already advertises the subnet, so
+leave it off for test servers there. They still get LAN IPs over Tailscale through nova. Turn it on for a
+server that sits on a LAN nothing else advertises. Setting it back to blank and re-running
+`nebula deploy --only tailscale` withdraws the route.
 
 ## 1. Get the route approved
 
@@ -67,7 +73,7 @@ From a phone on mobile data, with Wi-Fi off and Tailscale on, open `http://<serv
 - **Overlapping subnets.** If the network you're visiting also uses `192.168.1.0/24` (a common default), its
   addresses collide with your home routes. Consider giving your home LAN a less common range, such as
   `192.168.37.0/24`, on the router.
-- **Two nebula servers on the same LAN** can both advertise it. Tailscale uses one and fails over to the
-  other. Each server is set to `--accept-routes=false` so it never sends its own LAN traffic through the
-  tunnel.
+- **Two routers on the same LAN.** If you do enable it on a second machine, Tailscale picks one as primary
+  and the other becomes a failover. That's harmless, but not needed for testing. Every nebula server runs
+  with `--accept-routes=false`, so a test server never sends its own LAN traffic through nova's route.
 - **Exit node.** `TS_EXIT_NODE=yes` additionally lets devices send all their internet traffic through home.
