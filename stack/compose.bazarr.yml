@@ -1,0 +1,17 @@
+services:
+  bazarr:
+    image: lscr.io/linuxserver/bazarr:latest
+    container_name: bazarr
+    restart: unless-stopped
+    environment:
+      - PUID=${PUID}
+      - PGID=${PGID}
+      - TZ=${TZ}
+      - UMASK=002
+    volumes:
+      - ${APPDATA}/bazarr:/config
+      - ${MEDIA_ROOT}:/data
+    ports:
+      - "6767:6767"
+    labels:
+      - nebula.app=bazarr

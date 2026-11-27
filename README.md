@@ -1,0 +1,121 @@
+# nebula
+
+Takes a freshly installed Debian server to a working home media server in one command:
+admin users, protected NAS mounts, Docker, the app stack, and the apps already wired to
+each other. You don't have to copy API keys between browser tabs.
+
+```bash
+curl -fsSL https://nebula.netecho.ca/deploy.sh | sh
+```
+
+A fresh Debian netinst ships `wget` but not `curl`. If curl is missing, use:
+
+```bash
+wget -qO- https://nebula.netecho.ca/deploy.sh | sh
+```
+
+Run it as root. sudo isn't installed yet on a fresh Debian, so `su -` first.
+The first run starts a short wizard and saves your answers to `/etc/nebula/nebula.conf`.
+After that, every run is non-interactive and safe to repeat:
+
+```bash
+nebula deploy
+```
+
+## What it does
+
+| Step | What happens |
+|---|---|
+| `base` | apt upgrade, base packages, hostname, timezone, unattended security upgrades, installs the `nebula` command |
+| `users` | creates the **stack admin** (`ADMIN_USER`, default `nebula`) and your personal admins (`SUDO_USERS`, e.g. `netecho`) with sudo + docker; optional SSH keys from GitHub |
+| `nas` | writes `~nebula/.smbcredentials`, a managed block in `/etc/fstab`, **locks the mountpoints**, mounts the shares, creates the folder layout, installs the mount guard |
+| `docker` | Docker Engine + compose plugin from Docker's apt repo, log rotation |
+| `stack` | renders `/opt/nebula/stack`, pre-seeds app configs, pulls and starts the containers, wires the apps together, generates Homepage |
+| `dockermgr` | installs dockermgr-web from `DOCKERMGR_WEB_REPO` or `DOCKERMGR_WEB_IMAGE` |
+
+Run individual steps with `nebula deploy --only nas,stack` or skip some with `--skip dockermgr`.
+To run it unattended, use `deploy.sh | sh -s -- --config https://…/my.conf` (a file path works too).
+
+## Apps
+
+`homepage`, `npm` (Nginx Proxy Manager), `sonarr`, `radarr`, `lidarr`, `prowlarr`, `bazarr`,
+`qbittorrent` (optional **gluetun VPN sidecar** with `QBIT_VPN=yes`), `sabnzbd`, `plex`,
+`jellyfin` (off by default), `immich`, `code-server`. Pick them with `APPS=` in the config.
+
+### What gets configured automatically
+
+* **Single login.** `APP_USERNAME` / `APP_PASSWORD` is used everywhere. If you leave the password blank, one is generated; see `nebula secrets`.
+* **Sonarr / Radarr / Lidarr / Prowlarr.** `config.xml` is pre-seeded with a known API key and forms login (by default, no login is needed on your LAN). Root folders are created, and qBittorrent and SABnzbd are added as download clients with categories. Plex gets an "update library" connection once Plex is claimed.
+* **Prowlarr.** Sonarr, Radarr and Lidarr are added as applications (full sync). Indexers you add in Prowlarr then show up in all of them.
+* **qBittorrent.** Login (PBKDF2 hash), save paths, and the tv/movies/music categories. With the VPN option, it runs inside gluetun's network, so the kill switch is built in.
+* **SABnzbd.** API keys, login, folders, categories, a host whitelist, and your usenet server if you set `USENET_*`.
+* **Bazarr.** Connected to Sonarr and Radarr, with login set.
+* **Plex.** Claimed during install (paste the token from plex.tv/claim when asked). Movies, TV and Music libraries are created.
+* **Jellyfin.** The startup wizard is completed for you, an admin user is created, libraries are added, and an API key is made for Homepage.
+* **Immich.** The admin account is created and an API key is made for Homepage. The database stays on the local disk.
+* **Nginx Proxy Manager.** An admin account is set. If `DOMAIN` is set, proxy hosts `<app>.DOMAIN` are created (`home.DOMAIN` for Homepage), plus a wildcard Let's Encrypt certificate through the Cloudflare DNS challenge if you give it a token.
+* **Homepage.** Dark theme, one card per app with live widgets (queues, streams, stats), container status dots, CPU/RAM/disk widgets including the NAS shares, and a layout that collapses to one column on phones.
+
+### Still manual (needs your accounts or taste)
+
+* Indexers in Prowlarr, and your usenet provider if you didn't set it in the config.
+* Bazarr subtitle languages and providers.
+* Plex, if you skipped the claim prompt. Sign in at `http://SERVER:32400/web`, then run `nebula wire plex sonarr radarr lidarr`.
+
+## NAS protection
+
+This stops apps from filling the local disk when the NAS is offline.
+
+1. **Locked mountpoints.** Every mountpoint, e.g. `/mnt/nas/media`, is an empty directory set to `chmod 000` and `chattr +i` (immutable) while nothing is mounted. Nothing can write into it, not even root inside a container. Mounting on top of it works normally. A parent that only holds mountpoints, such as `/mnt/nas`, is made immutable too.
+2. **Boot never hangs.** fstab entries use `nofail` and a 30 s mount timeout. Docker is ordered *after* the mount units (`Wants=`, not `Requires=`), so containers normally start on a live share, and Docker still starts when the NAS is down.
+3. **Guard timer.** `nebula-mount-guard.timer` runs 45 s after boot and every 5 minutes. It:
+   * remounts missing shares and lazy-unmounts hung ones first;
+   * restarts containers using a share after it was remounted;
+   * detects containers that see a *stale* view (they started before the share was mounted) by reading `/proc/<pid>/mountinfo`, and restarts them;
+   * with `NAS_STOP_APPS_WHEN_DOWN=yes`, stops those containers while the share is offline and starts them again when it's back;
+   * optionally posts to `NOTIFY_URL` (for example an ntfy topic) when a share goes down or comes back.
+
+Run it by hand with `nebula mounts`, or see status with `nebula status`. Logs: `journalctl -t nebula-mount-guard`.
+
+Folder layout inside `MEDIA_ROOT` follows the TRaSH guides, with downloads and library on one
+share so the *arr apps can hardlink instead of copy:
+
+```
+/data/torrents/{tv,movies,music}
+/data/usenet/{incomplete,complete/{tv,movies,music}}
+/data/media/{tv,movies,music}
+```
+
+Hardlinks over SMB depend on the NAS. If yours doesn't support them, the *arr apps fall back to copying.
+
+## Layout on the server
+
+```
+/etc/nebula/nebula.conf    your config (root only)
+/etc/nebula/secrets.env    generated API keys / passwords (root only)
+/opt/nebula/src            this repo
+/opt/nebula/stack          compose files + .env (cd here and `docker compose ps` works)
+/opt/nebula/appdata/<app>  app configs and databases (local disk)
+```
+
+## Hosting the one-liner (GitHub Pages + Cloudflare)
+
+This repo is its own website. The `CNAME` file tells GitHub Pages to serve it at
+`nebula.netecho.ca`.
+
+1. Push the repo to GitHub (it must be **public**, both for free Pages and so fresh servers can `git clone` it without credentials). Never put a real `nebula.conf` in it.
+2. GitHub, then **Settings → Pages**: Source "Deploy from a branch", branch `main`, folder `/ (root)`. Custom domain: `nebula.netecho.ca`.
+3. Cloudflare, then **DNS → Add record**:
+   * Type `CNAME`, Name `nebula`, Target `<your-github-user>.github.io`
+   * Proxy status **DNS only** (grey cloud) so GitHub can issue its certificate. You can switch to Proxied later with SSL/TLS mode "Full".
+4. Back in GitHub Pages, wait for the certificate, then tick **Enforce HTTPS**.
+5. Set `NEBULA_REPO` at the top of `deploy.sh` to your repo's clone URL.
+
+Test it with `curl -fsSL https://nebula.netecho.ca/deploy.sh | head`.
+
+## Development
+
+```bash
+python3 -m unittest discover -s tests -v   # engine tests (YAML, compose, preseed, homepage)
+bash tests/lint.sh                          # bash -n + shellcheck (if installed)
+```

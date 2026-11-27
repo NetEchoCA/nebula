@@ -1,0 +1,16 @@
+services:
+  jellyfin:
+    image: lscr.io/linuxserver/jellyfin:latest
+    container_name: jellyfin
+    restart: unless-stopped
+    environment:
+      - PUID=${PUID}
+      - PGID=${PGID}
+      - TZ=${TZ}
+    volumes:
+      - ${APPDATA}/jellyfin:/config
+      - ${MEDIA_ROOT}:/data
+    ports:
+      - "8096:8096"
+    labels:
+      - nebula.app=jellyfin

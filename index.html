@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>nebula</title>
+<style>
+  :root { --bg:#f6f7fb; --fg:#1b1d2a; --muted:#5b6075; --card:#fff; --accent:#7c4dff; --code:#eef0f7; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#0f1117; --fg:#e7e9f3; --muted:#9aa0b8; --card:#171a23; --accent:#b39dff; --code:#1f2330; } }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:16px/1.55 system-ui, -apple-system, Segoe UI, sans-serif; }
+  main { max-width:720px; margin:0 auto; padding:56px 16px; }
+  h1 { font-size:2.2rem; margin:0 0 4px; letter-spacing:-.02em; }
+  h1 span { color:var(--accent); }
+  p { color:var(--muted); margin:0 0 28px; }
+  .card { background:var(--card); border-radius:12px; padding:18px; margin-bottom:14px; box-shadow:0 1px 3px rgba(0,0,0,.08); }
+  .label { font-size:.8rem; text-transform:uppercase; letter-spacing:.06em; color:var(--muted); margin-bottom:8px; }
+  code { display:block; background:var(--code); padding:12px 14px; border-radius:8px; overflow-x:auto; white-space:nowrap; font:14px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; }
+</style>
+</head>
+<body>
+<main>
+  <h1><span>✦</span> nebula</h1>
+  <p>Fresh Debian to a fully configured home server: users, protected NAS mounts, Docker and pre-wired apps.</p>
+  <div class="card"><div class="label">Run as root on the new server</div><code>curl -fsSL https://nebula.netecho.ca/deploy.sh | sh</code></div>
+  <div class="card"><div class="label">No curl yet? (fresh Debian)</div><code>wget -qO- https://nebula.netecho.ca/deploy.sh | sh</code></div>
+</main>
+</body>
+</html>

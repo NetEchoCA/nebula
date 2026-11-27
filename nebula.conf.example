@@ -1,0 +1,116 @@
+# =============================================================================
+#  Nebula server configuration
+#
+#  Installed copy lives at /etc/nebula/nebula.conf (root-only, chmod 600).
+#  The setup wizard writes it for you on the first run; edit it any time and
+#  re-run `nebula deploy` – every step is safe to re-run.
+#
+#  This file is sourced by bash: use VAR="value", no spaces around "=".
+#  Lists are space-separated strings.
+# =============================================================================
+
+# ---- System -----------------------------------------------------------------
+SERVER_HOSTNAME=""                 # blank = keep the current hostname
+TIMEZONE="America/Toronto"
+EXTRA_PACKAGES=""                  # extra apt packages, e.g. "tmux ncdu"
+UNATTENDED_UPGRADES="yes"          # automatic Debian security updates
+
+# ---- Users ------------------------------------------------------------------
+# The stack admin account nebula creates. It gets sudo + docker, owns the
+# docker apps (their PUID/PGID), and keeps the NAS credentials in
+# ~/.smbcredentials.
+ADMIN_USER="nebula"
+ADMIN_PASSWORD_HASH=""             # optional: output of `openssl passwd -6`; blank = ask (or generate)
+
+# Your personal admin login(s). Created if missing, given sudo + docker.
+SUDO_USERS="netecho"
+
+SSH_GITHUB_KEYS=""                 # optional GitHub username: its public keys are added to every user above
+SSH_DISABLE_PASSWORD="no"          # "yes" = key-only SSH (only applied once keys are installed)
+
+# ---- NAS (CIFS/SMB) ---------------------------------------------------------
+NAS_HOST="192.168.1.137"
+# remote_share=local_mountpoint pairs, space separated.
+# A remote share may include a sub-folder: "photos/immich=/mnt/nas/photos"
+NAS_SHARES="media=/mnt/nas/media"
+SMB_USERNAME=""
+SMB_PASSWORD=""                    # written to /home/$ADMIN_USER/.smbcredentials (chmod 600)
+SMB_DOMAIN=""
+SMB_VERSION="3.0"                  # SMB protocol: 3.1.1, 3.0, 2.1 ...
+SMB_EXTRA_OPTS=""                  # extra mount options, comma separated
+SMB_CREDENTIALS_FILE=""            # blank = /home/$ADMIN_USER/.smbcredentials
+
+# When a share is offline nebula keeps its mountpoint locked (immutable, mode
+# 000) so nothing can write to the local disk underneath it. The guard timer
+# re-checks every 5 minutes and remounts. With "yes", containers that use a
+# share are also stopped while it is down and started again when it is back.
+NAS_STOP_APPS_WHEN_DOWN="yes"
+NOTIFY_URL=""                      # optional: POST a message on NAS down/up, e.g. https://ntfy.sh/my-topic
+
+# ---- Storage layout ---------------------------------------------------------
+# MEDIA_ROOT is mounted into the media apps as /data. Downloads and library
+# live on the same share so Sonarr/Radarr can hardlink instead of copy.
+MEDIA_ROOT="/mnt/nas/media"
+LIB_MOVIES="media/movies"          # relative to MEDIA_ROOT
+LIB_TV="media/tv"
+LIB_MUSIC="media/music"
+DL_TORRENTS="torrents"
+DL_USENET="usenet"
+PHOTOS_ROOT="/mnt/nas/media/photos"   # Immich library (database stays on local disk)
+
+NEBULA_HOME="/opt/nebula"          # stack + app configs live here (local disk)
+
+# ---- Apps -------------------------------------------------------------------
+# Available: homepage npm sonarr radarr lidarr prowlarr bazarr qbittorrent
+#            sabnzbd plex jellyfin immich code-server
+APPS="homepage npm sonarr radarr lidarr prowlarr bazarr qbittorrent sabnzbd plex immich code-server"
+
+# One login used for every app that supports it.
+APP_USERNAME="admin"
+APP_PASSWORD=""                    # blank = generate one (see `nebula secrets`). Avoid single quotes.
+APP_EMAIL=""                       # login for Nginx Proxy Manager + Immich; Let's Encrypt contact
+
+# Sonarr/Radarr/Lidarr/Prowlarr: skip the login page on your LAN.
+ARR_AUTH_LOCAL_BYPASS="yes"
+
+# ---- qBittorrent VPN (gluetun sidecar) --------------------------------------
+QBIT_VPN="no"                      # "yes" = route qBittorrent through gluetun
+VPN_SERVICE_PROVIDER=""            # e.g. mullvad, protonvpn, airvpn, private internet access
+VPN_TYPE="wireguard"               # wireguard | openvpn
+WIREGUARD_PRIVATE_KEY=""
+WIREGUARD_ADDRESSES=""             # e.g. 10.64.222.21/32
+OPENVPN_USER=""
+OPENVPN_PASSWORD=""
+SERVER_COUNTRIES=""                # e.g. Canada
+VPN_PORT_FORWARDING="off"          # "on" for providers that support it (protonvpn, pia...)
+GLUETUN_EXTRA_ENV=""               # extra KEY=VALUE pairs for gluetun, space separated
+
+# ---- Usenet (SABnzbd) -------------------------------------------------------
+USENET_HOST=""
+USENET_PORT="563"
+USENET_SSL="yes"
+USENET_USERNAME=""
+USENET_PASSWORD=""
+USENET_CONNECTIONS="20"
+
+# ---- Plex -------------------------------------------------------------------
+# Claim tokens from https://plex.tv/claim expire after 4 minutes, so the
+# installer asks for one right before Plex starts. Set it here only for
+# unattended runs you start within 4 minutes of getting the token.
+PLEX_CLAIM=""
+
+# ---- Reverse proxy (Nginx Proxy Manager) ------------------------------------
+# With DOMAIN set, nebula creates <app>.DOMAIN proxy hosts in NPM
+# (home.DOMAIN for Homepage). Point *.DOMAIN at this server first.
+DOMAIN=""
+CLOUDFLARE_DNS_API_TOKEN=""        # optional: wildcard Let's Encrypt cert via Cloudflare DNS challenge
+NPM_CREATE_PROXY_HOSTS="yes"
+
+# ---- dockermgr-web ----------------------------------------------------------
+# Set ONE of these. A repo is cloned to $NEBULA_HOME/dockermgr-web and its
+# install.sh (or compose file) is run; an image is run as a stack service.
+DOCKERMGR_WEB_REPO=""
+DOCKERMGR_WEB_REF="main"
+DOCKERMGR_WEB_IMAGE=""
+DOCKERMGR_WEB_PORT="8090"          # host port (image mode); the container port is DOCKERMGR_WEB_CONTAINER_PORT
+DOCKERMGR_WEB_CONTAINER_PORT="8080"

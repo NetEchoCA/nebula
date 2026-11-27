@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# nebula – manage a server set up by nebula.
+set -Eeuo pipefail
+
+SELF="$(readlink -f "${BASH_SOURCE[0]}")"
+NEBULA_SRC="$(cd "$(dirname "$SELF")/.." && pwd)"
+export NEBULA_SRC
+# shellcheck source=../lib/common.sh
+source "$NEBULA_SRC/lib/common.sh"
+
+usage() {
+  cat <<EOF
+${C_BOLD}nebula${C_RESET} – home server toolkit
+
+  ${C_BOLD}Setup${C_RESET}
+    deploy [opts]        run the installer again (safe to repeat). opts: --reconfigure,
+                         --only base,users,nas,docker,stack,dockermgr  --skip ...
+    update               pull the latest nebula from git, then deploy
+    config               edit /etc/nebula/nebula.conf
+    wire [app ...]       re-run app auto-configuration (after claiming Plex, etc.)
+    homepage             regenerate the Homepage dashboard
+
+  ${C_BOLD}Apps${C_RESET}
+    status               containers + NAS mounts
+    up|down|restart|pull|logs|ps [app]
+                         docker compose for the nebula stack
+    upgrade              pull new images and recreate changed containers
+    compose ...          any other docker compose command
+
+  ${C_BOLD}NAS${C_RESET}
+    mounts               check / repair NAS mounts now (runs the guard)
+
+  ${C_BOLD}Info${C_RESET}
+    secrets              show generated passwords and API keys (root)
+    urls                 list app URLs
+EOF
+}
+
+need_root() { [[ $EUID -eq 0 ]] || exec sudo "$SELF" "$@"; }
+
+cmd=${1:-help}; shift || true
+case $cmd in
+  help|-h|--help) usage ;;
+  deploy)   need_root deploy "$@"; exec "$NEBULA_SRC/install.sh" "$@" ;;
+  update)
+    need_root update "$@"
+    git -C "$NEBULA_SRC" pull --ff-only
+    exec "$NEBULA_SRC/install.sh" "$@" ;;
+  config)   need_root config; "${EDITOR:-nano}" "$NEBULA_CONF"
+            echo "Apply with: nebula deploy" ;;
+  wire)     need_root wire "$@"; load_config; nebula_py wire "$@" ;;
+  homepage) need_root homepage; load_config; nebula_py homepage ;;
+  secrets)  need_root secrets; load_config; cat "$NEBULA_SECRETS" ;;
+  urls)     need_root urls; load_config; nebula_py summary ;;
+  mounts)   need_root mounts; /usr/local/sbin/nebula-mount-guard -v ;;
+  status)
+    need_root status; load_config
+    printf '%sNAS mounts%s\n' "$C_BOLD" "$C_RESET"
+    while IFS=$'\t' read -r remote mp; do
+      if mountpoint -q "$mp" && timeout 10 stat -t "$mp" >/dev/null 2>&1; then
+        printf '  %sonline %s  %-28s //%s/%s  %s\n' "$C_GREEN" "$C_RESET" "$mp" "$NAS_HOST" "$remote" \
+          "$(df -h --output=used,size "$mp" | tail -1 | awk '{print $1" / "$2}')"
+      else
+        printf '  %soffline%s  %-28s //%s/%s  (locked)\n' "$C_RED" "$C_RESET" "$mp" "$NAS_HOST" "$remote"
+      fi
+    done < <(nas_shares)
+    printf '\n%sContainers%s\n' "$C_BOLD" "$C_RESET"
+    nebula_compose ps --format 'table {{.Name}}\t{{.Status}}\t{{.Ports}}' ;;
+  up)       need_root up "$@"; load_config; nebula_compose up -d "$@" ;;
+  down)     need_root down "$@"; load_config; nebula_compose down "$@" ;;
+  restart|pull|ps|logs|stop|start)
+            need_root "$cmd" "$@"; load_config; nebula_compose "$cmd" "$@" ;;
+  upgrade)  need_root upgrade; load_config; nebula_compose pull && nebula_compose up -d --remove-orphans
+            docker image prune -f >/dev/null ;;
+  compose)  need_root compose "$@"; load_config; nebula_compose "$@" ;;
+  *) usage; exit 1 ;;
+esac

@@ -1,0 +1,20 @@
+# VS Code in the browser. The nebula stack folder is mounted as a workspace so
+# you can edit compose files and app configs from anywhere.
+services:
+  code-server:
+    image: lscr.io/linuxserver/code-server:latest
+    container_name: code-server
+    restart: unless-stopped
+    environment:
+      - PUID=${PUID}
+      - PGID=${PGID}
+      - TZ=${TZ}
+      - PASSWORD=${APP_PASSWORD}
+      - DEFAULT_WORKSPACE=/config/workspace
+    volumes:
+      - ${APPDATA}/code-server:/config
+      - ${NEBULA_HOME}:/config/workspace/nebula
+    ports:
+      - "8443:8443"
+    labels:
+      - nebula.app=code-server

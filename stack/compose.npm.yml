@@ -1,0 +1,19 @@
+services:
+  npm:
+    image: jc21/nginx-proxy-manager:latest
+    container_name: npm
+    restart: unless-stopped
+    environment:
+      - TZ=${TZ}
+      - DISABLE_IPV6=true
+      - INITIAL_ADMIN_EMAIL=${APP_EMAIL}
+      - INITIAL_ADMIN_PASSWORD=${APP_PASSWORD}
+    volumes:
+      - ${APPDATA}/npm/data:/data
+      - ${APPDATA}/npm/letsencrypt:/etc/letsencrypt
+    ports:
+      - "80:80"
+      - "443:443"
+      - "81:81"
+    labels:
+      - nebula.app=npm

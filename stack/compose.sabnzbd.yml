@@ -1,0 +1,17 @@
+services:
+  sabnzbd:
+    image: lscr.io/linuxserver/sabnzbd:latest
+    container_name: sabnzbd
+    restart: unless-stopped
+    environment:
+      - PUID=${PUID}
+      - PGID=${PGID}
+      - TZ=${TZ}
+      - UMASK=002
+    volumes:
+      - ${APPDATA}/sabnzbd:/config
+      - ${MEDIA_ROOT}:/data
+    ports:
+      - "8081:8080"
+    labels:
+      - nebula.app=sabnzbd

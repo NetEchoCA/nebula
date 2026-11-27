@@ -1,0 +1,6 @@
+# Shared settings for the nebula stack. Every app joins the "nebula" network so
+# apps reach each other by container name (http://sonarr:8989 ...).
+name: nebula
+networks:
+  default:
+    name: nebula

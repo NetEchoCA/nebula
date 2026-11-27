@@ -1,0 +1,17 @@
+services:
+  radarr:
+    image: lscr.io/linuxserver/radarr:latest
+    container_name: radarr
+    restart: unless-stopped
+    environment:
+      - PUID=${PUID}
+      - PGID=${PGID}
+      - TZ=${TZ}
+      - UMASK=002
+    volumes:
+      - ${APPDATA}/radarr:/config
+      - ${MEDIA_ROOT}:/data
+    ports:
+      - "7878:7878"
+    labels:
+      - nebula.app=radarr

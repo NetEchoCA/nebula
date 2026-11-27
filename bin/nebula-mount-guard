@@ -1,0 +1,204 @@
+#!/usr/bin/env bash
+# nebula-mount-guard – keep NAS shares mounted and containers attached to them.
+#
+# Run by nebula-mount-guard.timer 45 s after boot and every 5 minutes.
+#   nebula-mount-guard        normal run (logs to the journal)
+#   nebula-mount-guard -v     also print a status line per share
+#
+# For every share in NAS_SHARES (/etc/nebula/nebula.conf):
+#   healthy   -> start containers the guard stopped earlier, and restart any
+#                running container whose view of the share is stale (e.g. it
+#                started before the share was mounted and sees the empty,
+#                locked directory underneath).
+#   hung      -> lazy-unmount, then treat as missing.
+#   missing   -> make sure the empty mountpoint is locked (mode 000 +
+#                immutable), try to mount it; on success restart its
+#                containers, otherwise optionally stop them until it's back.
+set -uo pipefail
+
+CONF=${NEBULA_CONF:-/etc/nebula/nebula.conf}
+STATE_DIR=/var/lib/nebula
+STOPPED_LIST=$STATE_DIR/guard-stopped
+RUN_DIR=/run/nebula-guard
+VERBOSE=0
+[[ ${1:-} == -v || ${1:-} == --verbose ]] && VERBOSE=1
+
+mkdir -p "$STATE_DIR" "$RUN_DIR"
+touch "$STOPPED_LIST"
+exec 9>"$RUN_DIR/lock"
+flock -n 9 || { echo "nebula-mount-guard: another run is in progress"; exit 0; }
+
+[[ -r $CONF ]] || { echo "nebula-mount-guard: $CONF not found"; exit 0; }
+# shellcheck disable=SC1090
+source "$CONF"
+[[ -n ${NAS_SHARES:-} ]] || exit 0
+
+log()    { logger -t nebula-mount-guard -- "$*" 2>/dev/null; echo "$*"; }
+vlog()   { ((VERBOSE)) && echo "$*"; return 0; }
+notify() {
+  [[ -n ${NOTIFY_URL:-} ]] || return 0
+  curl -fsS -m 10 -H "Title: nebula $(hostname -s)" -d "$*" "$NOTIFY_URL" >/dev/null 2>&1 || true
+}
+state_key() { systemd-escape -p "$1"; }
+
+is_healthy() {
+  local mp=$1
+  mountpoint -q "$mp" || return 1
+  timeout 15 stat -t "$mp" >/dev/null 2>&1 || return 1
+  timeout 15 ls -A "$mp" >/dev/null 2>&1 || return 1
+}
+
+lock_mountpoint() {
+  local mp=$1
+  mountpoint -q "$mp" && return 0
+  [[ -d $mp ]] || return 0
+  [[ "$(stat -f -c %T "$mp" 2>/dev/null)" =~ ^(cifs|smb2|smb3|nfs|nfs4)$ ]] && return 0   # nested share
+  if lsattr -d "$mp" 2>/dev/null | awk '{exit !($1 ~ /i/)}'; then return 0; fi
+  if [[ -n "$(ls -A "$mp" 2>/dev/null)" ]]; then
+    log "WARNING: $mp is unmounted but not empty – something wrote to the local disk; not locking it"
+    return 0
+  fi
+  chmod 000 "$mp" 2>/dev/null
+  chattr +i "$mp" 2>/dev/null && log "Locked empty mountpoint $mp"
+  return 0
+}
+
+# One line per container: name|running|pid|nas-stop-label|src>dst;src>dst;
+container_table() {
+  command -v docker >/dev/null 2>&1 || return 0
+  local ids
+  ids="$(docker ps -aq 2>/dev/null)" || return 0
+  [[ -n $ids ]] || return 0
+  # shellcheck disable=SC2086
+  docker inspect -f '{{.Name}}|{{.State.Running}}|{{.State.Pid}}|{{index .Config.Labels "nebula.nas-stop"}}|{{range .Mounts}}{{if eq .Type "bind"}}{{.Source}}>{{.Destination}};{{end}}{{end}}' $ids 2>/dev/null \
+    | sed 's#^/##'
+}
+
+# Containers with a bind mount at or below $1. Output: name|running|pid|label|dst
+dependents_of() {
+  local mp=$1 name running pid label mounts m src dst
+  while IFS='|' read -r name running pid label mounts; do
+    IFS=';' read -ra ms <<<"$mounts"
+    for m in "${ms[@]}"; do
+      [[ -n $m ]] || continue
+      src=${m%%>*}; dst=${m#*>}
+      if [[ $src == "$mp" || $src == "$mp"/* ]]; then
+        printf '%s|%s|%s|%s|%s\n' "$name" "$running" "$pid" "$label" "$dst"
+      fi
+    done
+  done <<<"$TABLE"
+}
+
+# Filesystem type a container sees at path $2 (via /proc/<pid>/mountinfo)
+container_fstype() {
+  local pid=$1 dest=$2
+  [[ -r /proc/$pid/mountinfo ]] || return 1
+  awk -v d="$dest" '
+    { mp = $5; fs = ""
+      for (i = 7; i <= NF; i++) if ($i == "-") { fs = $(i + 1); break }
+      p = (mp == "/") ? "/" : mp "/"
+      if ((d == mp || index(d, p) == 1) && length(mp) > best) { best = length(mp); type = fs } }
+    END { print type }' "/proc/$pid/mountinfo"
+}
+
+restart_dependents() {
+  local mp=$1 why=$2 name running pid label dst done_list=" "
+  while IFS='|' read -r name running pid label dst; do
+    [[ -n $name && $running == true && $done_list != *" $name "* ]] || continue
+    log "Restarting $name ($why)"
+    docker restart -t 30 "$name" >/dev/null 2>&1 || log "Failed to restart $name"
+    done_list+="$name "
+  done < <(dependents_of "$mp")
+}
+
+stop_dependents() {
+  local mp=$1 name running pid label dst
+  while IFS='|' read -r name running pid label dst; do
+    [[ -n $name && $running == true && $label != false ]] || continue
+    log "Stopping $name while $mp is offline"
+    docker stop -t 30 "$name" >/dev/null 2>&1 || continue
+    grep -qxF "$name" "$STOPPED_LIST" || echo "$name" >>"$STOPPED_LIST"
+  done < <(dependents_of "$mp")
+}
+
+fix_stale_views() {
+  local mp=$1 want name running pid label dst seen got
+  want="$(findmnt -no FSTYPE --target "$mp" 2>/dev/null | head -1)"
+  seen=" "
+  while IFS='|' read -r name running pid label dst; do
+    [[ -n $name && $running == true && $pid != 0 && $seen != *" $name "* ]] || continue
+    got="$(container_fstype "$pid" "$dst")" || continue
+    if [[ -n $got && $got != "$want" ]]; then
+      seen+="$name "
+      log "$name sees '$got' at $dst instead of the $want share"
+      docker restart -t 30 "$name" >/dev/null 2>&1 || log "Failed to restart $name"
+    fi
+  done < <(dependents_of "$mp")
+}
+
+TABLE="$(container_table)"
+declare -A HEALTHY=()
+rc=0
+
+for entry in $NAS_SHARES; do
+  mp=${entry#*=}
+  key="$RUN_DIR/down-$(state_key "$mp")"
+
+  if is_healthy "$mp"; then
+    HEALTHY[$mp]=1
+    vlog "OK      $mp"
+    if [[ -e $key ]]; then rm -f "$key"; log "$mp is back online"; notify "$mp is back online"; fi
+    fix_stale_views "$mp"
+    continue
+  fi
+
+  if mountpoint -q "$mp"; then
+    log "$mp is mounted but not responding – lazy unmount"
+    umount -l "$mp" 2>/dev/null || umount -f "$mp" 2>/dev/null
+  fi
+  lock_mountpoint "$mp"
+
+  if timeout 60 mount "$mp" >/dev/null 2>&1 && is_healthy "$mp"; then
+    HEALTHY[$mp]=1
+    log "Remounted $mp"
+    if [[ -e $key ]]; then rm -f "$key"; notify "$mp is back online (remounted)"; fi
+    TABLE="$(container_table)"
+    restart_dependents "$mp" "share was remounted"
+    TABLE="$(container_table)"
+  else
+    rc=1
+    vlog "DOWN    $mp"
+    if [[ ! -e $key ]]; then
+      touch "$key"
+      log "$mp is OFFLINE – mountpoint locked, will retry in 5 minutes"
+      notify "$mp is OFFLINE on $(hostname -s); local folder locked, retrying every 5 minutes"
+    fi
+    if [[ ${NAS_STOP_APPS_WHEN_DOWN:-yes} =~ ^(1|y|yes|true|on)$ ]]; then
+      stop_dependents "$mp"
+      TABLE="$(container_table)"
+    fi
+  fi
+done
+
+# Start containers we stopped, once every share they use is healthy again.
+if [[ -s $STOPPED_LIST ]]; then
+  remaining=()
+  while IFS= read -r name; do
+    [[ -n $name ]] || continue
+    line="$(grep "^$name|" <<<"$TABLE")" || continue      # container no longer exists
+    ready=1
+    for entry in $NAS_SHARES; do
+      mp=${entry#*=}
+      if [[ $line == *"${mp}>"* || $line == *"${mp}/"* ]] && [[ -z ${HEALTHY[$mp]:-} ]]; then ready=0; fi
+    done
+    if ((ready)); then
+      log "Starting $name (its shares are online again)"
+      docker start "$name" >/dev/null 2>&1 || { log "Failed to start $name"; remaining+=("$name"); }
+    else
+      remaining+=("$name")
+    fi
+  done <"$STOPPED_LIST"
+  printf '%s\n' "${remaining[@]}" | sed '/^$/d' >"$STOPPED_LIST"
+fi
+
+exit $rc

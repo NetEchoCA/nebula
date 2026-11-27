@@ -1,0 +1,11 @@
+[Unit]
+Description=Nebula NAS mount guard (remount shares, keep containers attached)
+Documentation=file:///opt/nebula/src/README.md
+Wants=network-online.target
+After=network-online.target remote-fs.target docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/nebula-mount-guard
+TimeoutStartSec=15min
+Nice=5

@@ -1,0 +1,6 @@
+# Never commit real server configs or secrets
+nebula.conf
+secrets.env
+*.bak.*
+__pycache__/
+.venv/

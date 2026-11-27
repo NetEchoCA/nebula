@@ -1,0 +1,325 @@
+"""Tests for lib/nebula.py. Run: python3 -m unittest discover -s tests -v"""
+import base64
+import hashlib
+import importlib.util
+import json
+import os
+import re
+import sys
+import tempfile
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+
+try:
+    import yaml  # type: ignore
+except ImportError:  # pragma: no cover
+    yaml = None
+
+
+def load_engine(tmp: Path, **overrides):
+    """Import nebula.py fresh with a test environment."""
+    env = {
+        "NEBULA_SECRETS": str(tmp / "secrets.env"),
+        "NEBULA_HOME": str(tmp / "nebula"),
+        "STACK_DIR": str(tmp / "nebula" / "stack"),
+        "APPDATA": str(tmp / "nebula" / "appdata"),
+        "APPS": "homepage npm sonarr radarr lidarr prowlarr bazarr qbittorrent sabnzbd plex jellyfin immich code-server",
+        "APP_USERNAME": "admin",
+        "APP_PASSWORD": "s3cret-Pass",
+        "APP_EMAIL": "me@example.com",
+        "HOST_IP": "192.168.1.50",
+        "HOST_CIDR": "192.168.1.50/24",
+        "HOST_NAME": "nebula1",
+        "HOST_FQDN": "nebula1.lan",
+        "TZ": "America/Toronto",
+        "PUID": str(os.getuid()),
+        "PGID": str(os.getgid()),
+        "MEDIA_ROOT": "/mnt/nas/media",
+        "PHOTOS_ROOT": "/mnt/nas/media/photos",
+        "NAS_SHARES": "media=/mnt/nas/media archive=/mnt/nas/archive",
+        "LIB_MOVIES": "media/movies", "LIB_TV": "media/tv", "LIB_MUSIC": "media/music",
+        "DL_TORRENTS": "torrents", "DL_USENET": "usenet",
+        "QBIT_VPN": "no", "DOMAIN": "", "USENET_HOST": "",
+    }
+    env.update(overrides)
+    for k in list(os.environ):
+        if k in env:
+            del os.environ[k]
+    os.environ.update(env)
+    spec = importlib.util.spec_from_file_location("nebula_engine", ROOT / "lib" / "nebula.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class EngineTest(unittest.TestCase):
+    def setUp(self):
+        self._env = dict(os.environ)
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.tmp = Path(self.tmpdir.name)
+
+    def tearDown(self):
+        os.environ.clear()
+        os.environ.update(self._env)
+        self.tmpdir.cleanup()
+
+
+class YamlTests(EngineTest):
+    @unittest.skipUnless(yaml, "PyYAML not installed")
+    def test_roundtrip(self):
+        n = load_engine(self.tmp)
+        data = [
+            {"Media": [{"Plex": {"href": "http://x:1/web", "widget": {"type": "plex", "key": "a:b #c"}}}]},
+            {"Empty": []},
+            {"Weird key: yes": {"list": [1, True, None, "on", {"a": [{"b": "c"}]}], "d": {}}},
+        ]
+        self.assertEqual(yaml.safe_load(n.to_yaml(data)), data)
+
+    @unittest.skipUnless(yaml, "PyYAML not installed")
+    def test_strings_that_look_like_other_types_stay_strings(self):
+        n = load_engine(self.tmp)
+        data = {"a": "yes", "b": "0123", "c": "null", "d": "- x", "e": "${VAR}"}
+        self.assertEqual(yaml.safe_load(n.to_yaml(data)), data)
+
+
+class SecretsTests(EngineTest):
+    def test_generated_once_and_shell_compatible(self):
+        n = load_engine(self.tmp, APP_PASSWORD="")
+        n.cmd_secrets()
+        first = dict(n.S.data)
+        self.assertRegex(first["SONARR_API_KEY"], r"^[0-9a-f]{32}$")
+        self.assertIn("APP_PASSWORD_GENERATED", first)
+        n2 = load_engine(self.tmp, APP_PASSWORD="")
+        n2.cmd_secrets()
+        self.assertEqual(first, n2.S.data)
+        self.assertEqual(oct((self.tmp / "secrets.env").stat().st_mode & 0o777), "0o600")
+        # bash can source it
+        import subprocess
+        out = subprocess.run(["bash", "-c", f"source '{self.tmp / 'secrets.env'}'; echo $SONARR_API_KEY"],
+                             capture_output=True, text=True).stdout.strip()
+        self.assertEqual(out, first["SONARR_API_KEY"])
+
+
+class RenderTests(EngineTest):
+    def render(self, **kw):
+        n = load_engine(self.tmp, **kw)
+        n.cmd_secrets()
+        n.cmd_render()
+        return n, Path(os.environ["STACK_DIR"])
+
+    def test_files_and_env(self):
+        n, stack = self.render()
+        files = (stack / "enabled-files").read_text().split()
+        self.assertEqual(files[0], "compose.base.yml")
+        self.assertIn("compose.qbittorrent.yml", files)
+        self.assertNotIn("compose.qbittorrent-vpn.yml", files)
+        envtext = (stack / ".env").read_text()
+        self.assertIn("APP_PASSWORD='s3cret-Pass'", envtext)
+        self.assertIn("COMPOSE_FILE='" + ":".join(files) + "'", envtext)
+        self.assertIn("192.168.1.50:3000", envtext)
+
+    @unittest.skipUnless(yaml, "PyYAML not installed")
+    def test_every_compose_variable_is_defined(self):
+        n, stack = self.render(QBIT_VPN="yes", VPN_SERVICE_PROVIDER="mullvad")
+        defined = set(re.findall(r"^([A-Z_]+)=", (stack / ".env").read_text(), re.M))
+        defined |= {"PLEX_CLAIM"}   # passed from the shell at `up` time
+        services = {}
+        for f in (stack / "enabled-files").read_text().split():
+            text = (stack / f).read_text()
+            doc = yaml.safe_load(text)
+            services.update(doc.get("services", {}))
+            for var in re.findall(r"\$\{([A-Z_]+)(?::?-[^}]*)?\}", text):
+                self.assertIn(var, defined, f"{f} uses undefined ${{{var}}}")
+        self.assertEqual(services["qbittorrent"]["network_mode"], "service:gluetun")
+        self.assertIn("gluetun", services)
+        g = (stack / "gluetun.env").read_text()
+        self.assertIn("FIREWALL_OUTBOUND_SUBNETS='192.168.1.0/24'", g)
+        self.assertIn('HTTP_CONTROL_SERVER_AUTH_DEFAULT_ROLE=\'{"auth":"apikey"', g)
+        self.assertIn("VPN_SERVICE_PROVIDER='mullvad'", g)
+
+    def test_disabled_app_fragment_removed(self):
+        self.render()
+        n, stack = self.render(APPS="sonarr homepage")
+        names = {p.name for p in stack.glob("compose.*.yml")}
+        self.assertEqual(names - {"compose.generated.yml"}, {"compose.base.yml", "compose.sonarr.yml", "compose.homepage.yml"})
+
+    def test_single_quote_password_rejected(self):
+        with self.assertRaises(SystemExit):
+            self.render(APP_PASSWORD="it's")
+
+
+class PreseedTests(EngineTest):
+    def setup_engine(self, **kw):
+        n = load_engine(self.tmp, **kw)
+        n.cmd_secrets()
+        n.cmd_preseed()
+        return n, Path(os.environ["APPDATA"])
+
+    def test_arr_config(self):
+        n, appdata = self.setup_engine()
+        import xml.etree.ElementTree as ET
+        root = ET.parse(appdata / "sonarr" / "config.xml").getroot()
+        self.assertEqual(root.findtext("ApiKey"), n.S.get("SONARR_API_KEY"))
+        self.assertEqual(root.findtext("Port"), "8989")
+        self.assertEqual(root.findtext("AuthenticationRequired"), "DisabledForLocalAddresses")
+
+    def test_existing_arr_key_wins(self):
+        appdata = self.tmp / "nebula" / "appdata" / "radarr"
+        appdata.mkdir(parents=True)
+        (appdata / "config.xml").write_text("<Config><ApiKey>feedfacefeedfacefeedfacefeedface</ApiKey></Config>")
+        n, _ = self.setup_engine()
+        self.assertEqual(n.S.get("RADARR_API_KEY"), "feedfacefeedfacefeedfacefeedface")
+
+    def test_qbit_hash_verifies(self):
+        n = load_engine(self.tmp)
+        h = n.qbit_password_hash("hunter2")
+        m = re.fullmatch(r"@ByteArray\(([^:]+):([^)]+)\)", h)
+        salt, dk = base64.b64decode(m.group(1)), base64.b64decode(m.group(2))
+        self.assertEqual(len(salt), 16)
+        self.assertEqual(hashlib.pbkdf2_hmac("sha512", b"hunter2", salt, 100000, 64), dk)
+
+    def test_qbit_and_sab_files(self):
+        n, appdata = self.setup_engine(USENET_HOST="news.example.com", USENET_USERNAME="u", USENET_PASSWORD="p")
+        q = (appdata / "qbittorrent" / "qBittorrent" / "qBittorrent.conf").read_text()
+        self.assertIn("WebUI\\Username=admin", q)
+        self.assertIn("Session\\DefaultSavePath=/data/torrents", q)
+        s = (appdata / "sabnzbd" / "sabnzbd.ini").read_text()
+        self.assertIn(f"api_key = {n.S.get('SABNZBD_API_KEY')}", s)
+        self.assertIn("host = news.example.com", s)
+        self.assertIn("complete_dir = /data/usenet/complete", s)
+        self.assertRegex(s, r"host_whitelist = sabnzbd, nebula1")
+
+
+class HomepageTests(EngineTest):
+    @unittest.skipUnless(yaml, "PyYAML not installed")
+    def test_generated_dashboard(self):
+        n = load_engine(self.tmp, QBIT_VPN="yes", VPN_SERVICE_PROVIDER="mullvad")
+        n.cmd_secrets()
+        n.S.set("PLEX_TOKEN", "plextoken")
+        n.cmd_homepage(restart=False)
+        d = Path(os.environ["APPDATA"]) / "homepage"
+        settings = yaml.safe_load((d / "settings.yaml").read_text())
+        self.assertEqual(settings["theme"], "dark")
+        self.assertEqual(settings["layout"]["Media"]["style"], "row")
+        services = yaml.safe_load((d / "services.yaml").read_text())
+        groups = {next(iter(g)): g[next(iter(g))] for g in services}
+        self.assertEqual(list(groups), ["Media", "Library", "Downloads", "Infrastructure"])
+        flat = {next(iter(s)): s[next(iter(s))] for items in groups.values() for s in items}
+        self.assertEqual(flat["Sonarr"]["widget"], {"type": "sonarr", "url": "http://sonarr:8989",
+                                                    "key": n.S.get("SONARR_API_KEY")})
+        self.assertEqual(flat["qBittorrent"]["widget"]["url"], "http://gluetun:8080")
+        self.assertEqual(flat["Plex"]["widget"]["url"], "http://192.168.1.50:32400")
+        self.assertEqual(flat["Plex"]["href"], "http://192.168.1.50:32400/web")
+        self.assertNotIn("widget", flat["Jellyfin"])        # no key yet
+        self.assertIn("VPN", flat)
+        widgets = yaml.safe_load((d / "widgets.yaml").read_text())
+        self.assertEqual(widgets[1]["resources"]["disk"], ["/", "/mnt/nas/media", "/mnt/nas/archive"])
+
+    def test_domain_links(self):
+        n = load_engine(self.tmp, DOMAIN="home.example.com")
+        n.cmd_secrets()
+        self.assertEqual(n.public_href("sonarr"), "http://sonarr.home.example.com")
+        n.S.set("NPM_CERT_ID", "3")
+        self.assertEqual(n.public_href("homepage"), "https://home.home.example.com")
+
+
+class FakeArr(BaseHTTPRequestHandler):
+    """Just enough of the Sonarr v3 API for the wiring code."""
+    state: dict = {}
+
+    def log_message(self, *a):
+        pass
+
+    def _send(self, code, body):
+        raw = json.dumps(body).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def _auth(self):
+        if self.headers.get("X-Api-Key") != self.state["key"]:
+            self._send(401, {"error": "unauthorized"})
+            return False
+        return True
+
+    def do_GET(self):
+        if not self._auth():
+            return
+        p = self.path.split("?")[0]
+        s = self.state
+        if p == "/api/v3/system/status":
+            return self._send(200, {"version": "4.0"})
+        if p == "/api/v3/config/host":
+            return self._send(200, s["host"])
+        if p == "/api/v3/rootfolder":
+            return self._send(200, s["roots"])
+        if p == "/api/v3/downloadclient":
+            return self._send(200, s["clients"])
+        if p == "/api/v3/downloadclient/schema":
+            return self._send(200, [
+                {"implementation": "QBittorrent", "protocol": "torrent", "enable": False,
+                 "fields": [{"name": n} for n in ("host", "port", "username", "password", "tvCategory", "useSsl")]},
+                {"implementation": "Sabnzbd", "protocol": "usenet", "enable": False,
+                 "fields": [{"name": n} for n in ("host", "port", "apiKey", "tvCategory", "useSsl")]},
+            ])
+        self._send(404, {})
+
+    def _body(self):
+        return json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"null")
+
+    def do_POST(self):
+        if not self._auth():
+            return
+        p = self.path.split("?")[0]
+        body = self._body()
+        if p == "/api/v3/rootfolder":
+            self.state["roots"].append(body)
+            return self._send(201, body)
+        if p == "/api/v3/downloadclient":
+            self.state["clients"].append(body)
+            return self._send(201, body)
+        self._send(404, {})
+
+    def do_PUT(self):
+        if not self._auth():
+            return
+        self.state["host"] = self._body()
+        self._send(202, self.state["host"])
+
+
+class WireTests(EngineTest):
+    def test_sonarr_wiring_is_idempotent(self):
+        srv = HTTPServer(("127.0.0.1", 0), FakeArr)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            n = load_engine(self.tmp, APPS="sonarr qbittorrent sabnzbd", QBIT_VPN="yes")
+            n.cmd_secrets()
+            FakeArr.state = {"key": n.S.get("SONARR_API_KEY"), "roots": [], "clients": [],
+                             "host": {"id": 1, "authenticationMethod": "none"}}
+            n.CATALOG["sonarr"]["port"] = srv.server_address[1]
+            n.wire_arr("sonarr")
+            n.wire_arr("sonarr")   # second run must not duplicate anything
+            st = FakeArr.state
+            self.assertEqual([r["path"] for r in st["roots"]], ["/data/media/tv"])
+            self.assertEqual(sorted(c["name"] for c in st["clients"]), ["SABnzbd", "qBittorrent"])
+            qb = next(c for c in st["clients"] if c["name"] == "qBittorrent")
+            fields = {f["name"]: f.get("value") for f in qb["fields"]}
+            self.assertEqual(fields["host"], "gluetun")
+            self.assertEqual(fields["tvCategory"], "tv")
+            self.assertTrue(qb["enable"])
+            self.assertEqual(st["host"]["username"], "admin")
+            self.assertEqual(st["host"]["authenticationRequired"], "disabledForLocalAddresses")
+            self.assertEqual(n.WARNINGS, [])
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+
+if __name__ == "__main__":
+    unittest.main()

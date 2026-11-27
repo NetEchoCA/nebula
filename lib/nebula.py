@@ -1,0 +1,1248 @@
+#!/usr/bin/env python3
+"""Nebula app engine: secrets, compose rendering, config pre-seeding, API wiring, Homepage.
+
+Called by install.sh / `nebula` with the server config exported in the environment:
+
+    nebula.py secrets            create missing API keys / passwords in secrets.env
+    nebula.py render             write the compose stack (.env, fragments, overrides)
+    nebula.py preseed            write first-boot app configs (API keys, logins, paths)
+    nebula.py wire [app ...]     connect running apps to each other over their APIs
+    nebula.py homepage           generate the Homepage dashboard config
+    nebula.py summary            print URLs + login info
+
+Only the python standard library is needed, plus PyYAML for Bazarr (python3-yaml).
+"""
+from __future__ import annotations
+
+import base64
+import hashlib
+import http.cookiejar
+import ipaddress
+import json
+import os
+import re
+import secrets as pysecrets
+import shlex
+import shutil
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+SRC = Path(__file__).resolve().parent.parent
+E = os.environ
+
+
+def env(key: str, default: str = "") -> str:
+    val = E.get(key)
+    return default if val is None or val == "" else val
+
+
+def truthy(val) -> bool:
+    return str(val).strip().lower() in {"1", "y", "yes", "true", "on"}
+
+
+# --------------------------------------------------------------------------- output
+WARNINGS: list[str] = []
+_TTY = sys.stdout.isatty()
+
+
+def _c(code: str, text: str) -> str:
+    return f"\033[{code}m{text}\033[0m" if _TTY else text
+
+
+def info(msg: str) -> None:
+    print(f"{_c('1;36', '[app ]')} {msg}", flush=True)
+
+
+def ok(msg: str) -> None:
+    print(f"{_c('1;32', '[ ok ]')} {msg}", flush=True)
+
+
+def warn(msg: str) -> None:
+    print(f"{_c('1;33', '[warn]')} {msg}", file=sys.stderr, flush=True)
+    WARNINGS.append(msg)
+
+
+# --------------------------------------------------------------------------- catalog
+# port = host port, cport = port other containers use, sub = subdomain for NPM
+CATALOG: dict[str, dict] = {
+    "homepage":    dict(port=3000, cport=3000, sub="home", title="Homepage"),
+    "plex":        dict(port=32400, cport=32400, sub="plex", title="Plex", group="Media",
+                        icon="plex.png", desc="Movies, TV & music", path="/web"),
+    "jellyfin":    dict(port=8096, cport=8096, sub="jellyfin", title="Jellyfin", group="Media",
+                        icon="jellyfin.png", desc="Movies, TV & music"),
+    "immich":      dict(port=2283, cport=2283, sub="photos", title="Immich", group="Media",
+                        icon="immich.png", desc="Photos & videos", host="immich-server",
+                        container="immich_server"),
+    "sonarr":      dict(port=8989, cport=8989, sub="sonarr", title="Sonarr", group="Library",
+                        icon="sonarr.png", desc="TV shows", arr="v3", cat_field="tvCategory",
+                        cat="tv", lib="LIB_TV"),
+    "radarr":      dict(port=7878, cport=7878, sub="radarr", title="Radarr", group="Library",
+                        icon="radarr.png", desc="Movies", arr="v3", cat_field="movieCategory",
+                        cat="movies", lib="LIB_MOVIES"),
+    "lidarr":      dict(port=8686, cport=8686, sub="lidarr", title="Lidarr", group="Library",
+                        icon="lidarr.png", desc="Music", arr="v1", cat_field="musicCategory",
+                        cat="music", lib="LIB_MUSIC"),
+    "bazarr":      dict(port=6767, cport=6767, sub="bazarr", title="Bazarr", group="Library",
+                        icon="bazarr.png", desc="Subtitles"),
+    "prowlarr":    dict(port=9696, cport=9696, sub="prowlarr", title="Prowlarr", group="Library",
+                        icon="prowlarr.png", desc="Indexers", arr="v1"),
+    "qbittorrent": dict(port=8080, cport=8080, sub="qbittorrent", title="qBittorrent",
+                        group="Downloads", icon="qbittorrent.png", desc="Torrents"),
+    "sabnzbd":     dict(port=8081, cport=8080, sub="sabnzbd", title="SABnzbd", group="Downloads",
+                        icon="sabnzbd.png", desc="Usenet"),
+    "npm":         dict(port=81, cport=81, sub="npm", title="Nginx Proxy Manager",
+                        group="Infrastructure", icon="nginx-proxy-manager.png",
+                        desc="Reverse proxy & SSL"),
+    "code-server": dict(port=8443, cport=8443, sub="code", title="VS Code", group="Infrastructure",
+                        icon="vscode.png", desc="Edit the stack in your browser"),
+}
+ORDER = list(CATALOG)
+GROUPS = ["Media", "Library", "Downloads", "Infrastructure"]
+ARR_APPS = ["sonarr", "radarr", "lidarr", "prowlarr"]
+
+
+def enabled() -> list[str]:
+    wanted = env("APPS").split()
+    return [a for a in ORDER if a in wanted]
+
+
+def is_on(app: str) -> bool:
+    return app in env("APPS").split()
+
+
+def vpn_on() -> bool:
+    return is_on("qbittorrent") and truthy(env("QBIT_VPN", "no"))
+
+
+def internal_host(app: str) -> str:
+    """Hostname other containers use to reach an app."""
+    if app == "plex":
+        return env("HOST_IP", "127.0.0.1")
+    if app == "qbittorrent" and vpn_on():
+        return "gluetun"
+    return CATALOG[app].get("host", app)
+
+
+def internal_url(app: str) -> str:
+    return f"http://{internal_host(app)}:{CATALOG[app]['cport']}"
+
+
+def local_url(app: str) -> str:
+    """URL the installer (running on the host) uses."""
+    return f"http://127.0.0.1:{CATALOG[app]['port']}"
+
+
+def paths() -> dict[str, Path]:
+    home = Path(env("NEBULA_HOME", "/opt/nebula"))
+    return {
+        "home": home,
+        "stack": Path(env("STACK_DIR", str(home / "stack"))),
+        "appdata": Path(env("APPDATA", str(home / "appdata"))),
+    }
+
+
+def ids() -> tuple[int, int]:
+    return int(env("PUID", "1000")), int(env("PGID", "1000"))
+
+
+def chown_tree(path: Path) -> None:
+    if os.geteuid() != 0:
+        return
+    uid, gid = ids()
+    for root, dirs, files in os.walk(path):
+        for name in [root, *[os.path.join(root, d) for d in dirs], *[os.path.join(root, f) for f in files]]:
+            try:
+                os.chown(name, uid, gid)
+            except OSError:
+                pass
+
+
+def mountpoints() -> list[str]:
+    out = []
+    for entry in env("NAS_SHARES").split():
+        if "=" in entry:
+            out.append(entry.split("=", 1)[1])
+    return out
+
+
+# --------------------------------------------------------------------------- secrets
+class Secrets:
+    """KEY='value' file shared with bash (it is `source`d by the shell scripts)."""
+
+    def __init__(self, path: Path):
+        self.path = path
+        self.data: dict[str, str] = {}
+        if path.exists():
+            for line in path.read_text().splitlines():
+                m = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$", line.strip())
+                if m:
+                    try:
+                        parts = shlex.split(m.group(2))
+                        self.data[m.group(1)] = parts[0] if parts else ""
+                    except ValueError:
+                        self.data[m.group(1)] = m.group(2)
+
+    def get(self, key: str, default: str = "") -> str:
+        return self.data.get(key) or default
+
+    def set(self, key: str, value: str) -> None:
+        if value is None or self.data.get(key) == value:
+            return
+        self.data[key] = value
+        self.save()
+
+    def ensure(self, key: str, factory) -> str:
+        if not self.data.get(key):
+            self.set(key, factory())
+        return self.data[key]
+
+    def save(self) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.path.with_suffix(".tmp")
+        body = "# Generated by nebula – API keys and passwords for this server. Keep private.\n"
+        body += "".join(f"{k}={shlex.quote(v)}\n" for k, v in sorted(self.data.items()))
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as fh:
+            fh.write(body)
+        os.replace(tmp, self.path)
+
+
+S = Secrets(Path(env("NEBULA_SECRETS", "/etc/nebula/secrets.env")))
+
+
+def hexkey() -> str:
+    return pysecrets.token_hex(16)
+
+
+def password() -> str:
+    alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789"
+    return "".join(pysecrets.choice(alphabet) for _ in range(20))
+
+
+def app_password() -> str:
+    return env("APP_PASSWORD") or S.get("APP_PASSWORD_GENERATED")
+
+
+def app_user() -> str:
+    return env("APP_USERNAME", "admin")
+
+
+def app_email() -> str:
+    return env("APP_EMAIL") or f"{app_user()}@{env('HOST_NAME', 'nebula')}.lan"
+
+
+def api_key_name(app: str) -> str:
+    return f"{app.upper().replace('-', '_')}_API_KEY"
+
+
+def cmd_secrets() -> None:
+    for app in ARR_APPS:
+        S.ensure(api_key_name(app), hexkey)
+    S.ensure("SABNZBD_API_KEY", hexkey)
+    S.ensure("SABNZBD_NZB_KEY", hexkey)
+    S.ensure("IMMICH_DB_PASSWORD", hexkey)       # immich: letters/digits only
+    S.ensure("GLUETUN_API_KEY", hexkey)
+    if not env("APP_PASSWORD"):
+        S.ensure("APP_PASSWORD_GENERATED", password)
+    if not env("APP_EMAIL") and (is_on("npm") or is_on("immich")):
+        warn(f"APP_EMAIL not set – using {app_email()} as the NPM/Immich login")
+    ok(f"Secrets ready in {S.path}")
+
+
+# --------------------------------------------------------------------------- tiny YAML writer
+_PLAIN_KEY = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_ .()/-]*$")
+
+
+def _yaml_scalar(v) -> str:
+    if v is True:
+        return "true"
+    if v is False:
+        return "false"
+    if v is None:
+        return "null"
+    if isinstance(v, (int, float)):
+        return str(v)
+    if isinstance(v, (list, dict)) and not v:
+        return "[]" if isinstance(v, list) else "{}"
+    return json.dumps(str(v), ensure_ascii=False)   # JSON strings are valid YAML
+
+
+def _yaml_key(k) -> str:
+    k = str(k)
+    return k if _PLAIN_KEY.match(k) and not k.endswith(" ") else json.dumps(k)
+
+
+def to_yaml(obj, indent: int = 0) -> str:
+    pad = "  " * indent
+    out: list[str] = []
+    if isinstance(obj, dict):
+        if not obj:
+            return pad + "{}\n"
+        for k, v in obj.items():
+            if isinstance(v, (dict, list)) and v:
+                out.append(f"{pad}{_yaml_key(k)}:\n{to_yaml(v, indent + 1)}")
+            else:
+                out.append(f"{pad}{_yaml_key(k)}: {_yaml_scalar(v)}\n")
+    elif isinstance(obj, list):
+        if not obj:
+            return pad + "[]\n"
+        inner = "  " * (indent + 1)
+        for item in obj:
+            if isinstance(item, (dict, list)) and item:
+                sub = to_yaml(item, indent + 1)
+                out.append(pad + "- " + sub[len(inner):])
+            else:
+                out.append(f"{pad}- {_yaml_scalar(item)}\n")
+    else:
+        out.append(pad + _yaml_scalar(obj) + "\n")
+    return "".join(out)
+
+
+def write_if_changed(path: Path, content: str, mode: int = 0o644) -> bool:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists() and path.read_text() == content:
+        return False
+    path.write_text(content)
+    os.chmod(path, mode)
+    return True
+
+
+# --------------------------------------------------------------------------- render
+def _envq(v: str) -> str:
+    v = str(v)
+    if "'" in v:
+        raise SystemExit(f"value contains a single quote, which compose .env files can't hold: {v[:3]}...")
+    return f"'{v}'"
+
+
+def lan_subnet() -> str:
+    if env("LAN_SUBNET"):
+        return env("LAN_SUBNET")
+    try:
+        return str(ipaddress.ip_interface(env("HOST_CIDR")).network)
+    except ValueError:
+        return "192.168.0.0/16"
+
+
+def allowed_hosts() -> str:
+    hosts = []
+    for h in [env("HOST_IP"), env("HOST_NAME"), env("HOST_FQDN"), "localhost", "127.0.0.1"]:
+        if h and f"{h}:3000" not in hosts:
+            hosts.append(f"{h}:3000")
+    if env("DOMAIN"):
+        hosts.append(f"{CATALOG['homepage']['sub']}.{env('DOMAIN')}")
+    return ",".join(hosts)
+
+
+def generated_override() -> dict:
+    services: dict[str, dict] = {}
+    if is_on("homepage") and mountpoints():
+        services["homepage"] = {"volumes": [f"{mp}:{mp}:ro" for mp in mountpoints()]}
+    if Path("/dev/dri").exists():
+        for app in ("plex", "jellyfin"):
+            if is_on(app):
+                services[app] = {"devices": ["/dev/dri:/dev/dri"]}
+    if env("DOCKERMGR_WEB_IMAGE"):
+        services["dockermgr-web"] = {
+            "image": env("DOCKERMGR_WEB_IMAGE"),
+            "container_name": "dockermgr-web",
+            "restart": "unless-stopped",
+            "environment": [f"TZ={env('TZ', 'Etc/UTC')}"],
+            "volumes": ["/var/run/docker.sock:/var/run/docker.sock",
+                        f"{paths()['appdata']}/dockermgr-web:/data"],
+            "ports": [f"{env('DOCKERMGR_WEB_PORT', '8090')}:{env('DOCKERMGR_WEB_CONTAINER_PORT', '8080')}"],
+            "labels": ["nebula.app=dockermgr-web", "nebula.nas-stop=false"],
+        }
+    return {"services": services} if services else {}
+
+
+def cmd_render() -> None:
+    p = paths()
+    stack = p["stack"]
+    stack.mkdir(parents=True, exist_ok=True)
+    p["appdata"].mkdir(parents=True, exist_ok=True)
+
+    files = ["compose.base.yml"]
+    for app in enabled():
+        files.append("compose.qbittorrent-vpn.yml" if app == "qbittorrent" and vpn_on() else f"compose.{app}.yml")
+    for f in files:
+        shutil.copyfile(SRC / "stack" / f, stack / f)
+    override = generated_override()
+    if override:
+        write_if_changed(stack / "compose.generated.yml",
+                         "# Generated by nebula – do not edit (re-run `nebula deploy`).\n" + to_yaml(override))
+        files.append("compose.generated.yml")
+    # Remove fragments for apps that were disabled
+    for old in stack.glob("compose.*.yml"):
+        if old.name not in files:
+            old.unlink()
+    (stack / "enabled-files").write_text("\n".join(files) + "\n")
+
+    uid, gid = ids()
+    env_lines = {
+        "COMPOSE_PROJECT_NAME": "nebula",
+        "COMPOSE_FILE": ":".join(files),
+        "PUID": str(uid),
+        "PGID": str(gid),
+        "TZ": env("TZ", "Etc/UTC"),
+        "NEBULA_HOME": str(p["home"]),
+        "APPDATA": str(p["appdata"]),
+        "MEDIA_ROOT": env("MEDIA_ROOT", "/mnt/nas/media"),
+        "PHOTOS_ROOT": env("PHOTOS_ROOT", "/mnt/nas/media/photos"),
+        "APP_USERNAME": app_user(),
+        "APP_PASSWORD": app_password(),
+        "APP_EMAIL": app_email(),
+        "IMMICH_VERSION": env("IMMICH_VERSION", "v2"),
+        "IMMICH_DB_PASSWORD": S.get("IMMICH_DB_PASSWORD"),
+        "HOMEPAGE_ALLOWED_HOSTS": allowed_hosts(),
+    }
+    body = "# Generated by nebula – do not edit (change /etc/nebula/nebula.conf, then `nebula deploy`).\n"
+    body += "".join(f"{k}={_envq(v)}\n" for k, v in env_lines.items())
+    write_if_changed(stack / ".env", body, 0o600)
+
+    if vpn_on():
+        g = {
+            "TZ": env("TZ", "Etc/UTC"),
+            "VPN_SERVICE_PROVIDER": env("VPN_SERVICE_PROVIDER"),
+            "VPN_TYPE": env("VPN_TYPE", "wireguard"),
+            "WIREGUARD_PRIVATE_KEY": env("WIREGUARD_PRIVATE_KEY"),
+            "WIREGUARD_ADDRESSES": env("WIREGUARD_ADDRESSES"),
+            "OPENVPN_USER": env("OPENVPN_USER"),
+            "OPENVPN_PASSWORD": env("OPENVPN_PASSWORD"),
+            "SERVER_COUNTRIES": env("SERVER_COUNTRIES"),
+            "VPN_PORT_FORWARDING": env("VPN_PORT_FORWARDING", "off"),
+            "FIREWALL_OUTBOUND_SUBNETS": lan_subnet(),
+            "HTTP_CONTROL_SERVER_ADDRESS": ":8000",
+            "HTTP_CONTROL_SERVER_AUTH_DEFAULT_ROLE": json.dumps(
+                {"auth": "apikey", "apikey": S.get("GLUETUN_API_KEY")}, separators=(",", ":")),
+        }
+        for pair in env("GLUETUN_EXTRA_ENV").split():
+            if "=" in pair:
+                k, v = pair.split("=", 1)
+                g[k] = v
+        body = "# Generated by nebula from /etc/nebula/nebula.conf\n"
+        body += "".join(f"{k}={_envq(v)}\n" for k, v in g.items() if v)
+        write_if_changed(stack / "gluetun.env", body, 0o600)
+    elif (stack / "gluetun.env").exists():
+        (stack / "gluetun.env").unlink()
+
+    if os.geteuid() == 0:
+        for f in [stack, *stack.iterdir()]:
+            os.chown(f, uid, gid)
+    ok(f"Stack rendered in {stack} ({len(files) - 1} app file(s))")
+
+
+# --------------------------------------------------------------------------- preseed
+ARR_XML = """<Config>
+  <BindAddress>*</BindAddress>
+  <Port>{port}</Port>
+  <SslPort>{ssl_port}</SslPort>
+  <EnableSsl>False</EnableSsl>
+  <LaunchBrowser>False</LaunchBrowser>
+  <ApiKey>{key}</ApiKey>
+  <AuthenticationMethod>Forms</AuthenticationMethod>
+  <AuthenticationRequired>{auth_required}</AuthenticationRequired>
+  <Branch>{branch}</Branch>
+  <LogLevel>info</LogLevel>
+  <UrlBase></UrlBase>
+  <InstanceName>{title}</InstanceName>
+  <UpdateMechanism>Docker</UpdateMechanism>
+  <AnalyticsEnabled>False</AnalyticsEnabled>
+</Config>
+"""
+ARR_BRANCH = {"sonarr": "main", "radarr": "master", "lidarr": "master", "prowlarr": "master"}
+
+
+def arr_auth_required() -> str:
+    return "DisabledForLocalAddresses" if truthy(env("ARR_AUTH_LOCAL_BYPASS", "yes")) else "Enabled"
+
+
+def preseed_arr(app: str) -> None:
+    cfg = paths()["appdata"] / app / "config.xml"
+    keyname = api_key_name(app)
+    if cfg.exists():
+        try:
+            existing = ET.parse(cfg).getroot().findtext("ApiKey")
+        except ET.ParseError:
+            existing = None
+        if existing and existing != S.get(keyname):
+            S.set(keyname, existing)       # the app's own file wins (re-used appdata)
+            info(f"{app}: kept existing API key from config.xml")
+        return
+    c = CATALOG[app]
+    write_if_changed(cfg, ARR_XML.format(port=c["port"], ssl_port=c["port"] + 1000, key=S.get(keyname),
+                                         auth_required=arr_auth_required(), branch=ARR_BRANCH[app],
+                                         title=c["title"]))
+    chown_tree(cfg.parent)
+    ok(f"{app}: config.xml pre-seeded with API key")
+
+
+def qbit_password_hash(pw: str, salt: bytes | None = None) -> str:
+    """qBittorrent WebUI\\Password_PBKDF2 value (PBKDF2-HMAC-SHA512, 100k rounds)."""
+    salt = salt or os.urandom(16)
+    dk = hashlib.pbkdf2_hmac("sha512", pw.encode(), salt, 100_000, dklen=64)
+    return f"@ByteArray({base64.b64encode(salt).decode()}:{base64.b64encode(dk).decode()})"
+
+
+def preseed_qbit() -> None:
+    conf = paths()["appdata"] / "qbittorrent" / "qBittorrent" / "qBittorrent.conf"
+    if conf.exists():
+        return
+    dl = env("DL_TORRENTS", "torrents")
+    body = f"""[BitTorrent]
+Session\\DefaultSavePath=/data/{dl}
+Session\\TempPathEnabled=false
+Session\\Port=6881
+Session\\QueueingSystemEnabled=true
+Session\\GlobalMaxRatio=2
+Session\\AddExtensionToIncompleteFiles=true
+
+[LegalNotice]
+Accepted=true
+
+[Preferences]
+Connection\\PortRangeMin=6881
+Downloads\\SavePath=/data/{dl}/
+Downloads\\TempPathEnabled=false
+General\\Locale=en
+WebUI\\Address=*
+WebUI\\Port=8080
+WebUI\\Username={app_user()}
+WebUI\\Password_PBKDF2="{qbit_password_hash(app_password())}"
+WebUI\\HostHeaderValidation=false
+WebUI\\LocalHostAuth=true
+"""
+    write_if_changed(conf, body)
+    chown_tree(conf.parent.parent)
+    ok("qbittorrent: login and download paths pre-seeded")
+
+
+def preseed_sab() -> None:
+    ini = paths()["appdata"] / "sabnzbd" / "sabnzbd.ini"
+    if ini.exists():
+        text = ini.read_text(errors="replace")
+        for opt, key in (("api_key", "SABNZBD_API_KEY"), ("nzb_key", "SABNZBD_NZB_KEY")):
+            m = re.search(rf"^{opt}\s*=\s*(\S+)", text, re.M)
+            if m and m.group(1) != S.get(key):
+                S.set(key, m.group(1))
+        return
+    usenet = env("DL_USENET", "usenet")
+    whitelist = ["sabnzbd", env("HOST_NAME"), env("HOST_FQDN"), env("HOST_IP")]
+    if env("DOMAIN"):
+        whitelist.append(f"{CATALOG['sabnzbd']['sub']}.{env('DOMAIN')}")
+    cats = "".join(f"""[[{c}]]
+name = {c}
+order = {i}
+pp = ""
+script = Default
+dir = {c}
+newzbin = ""
+priority = -100
+""" for i, c in enumerate(["tv", "movies", "music"], start=1))
+    server = ""
+    if env("USENET_HOST"):
+        h = env("USENET_HOST")
+        server = f"""[[{h}]]
+name = {h}
+displayname = {h}
+host = {h}
+port = {env('USENET_PORT', '563')}
+timeout = 60
+username = {env('USENET_USERNAME')}
+password = {env('USENET_PASSWORD')}
+connections = {env('USENET_CONNECTIONS', '20')}
+ssl = {1 if truthy(env('USENET_SSL', 'yes')) else 0}
+ssl_verify = 2
+enable = 1
+priority = 0
+"""
+    body = f"""__version__ = 19
+__encoding__ = utf-8
+[misc]
+host = 0.0.0.0
+port = 8080
+api_key = {S.get('SABNZBD_API_KEY')}
+nzb_key = {S.get('SABNZBD_NZB_KEY')}
+username = {app_user()}
+password = {app_password()}
+host_whitelist = {', '.join(h for h in whitelist if h)}
+download_dir = /data/{usenet}/incomplete
+complete_dir = /data/{usenet}/complete
+permissions = 775
+check_new_rel = 0
+auto_browser = 0
+[servers]
+{server}[categories]
+[[*]]
+name = *
+order = 0
+pp = 3
+script = None
+dir = ""
+newzbin = ""
+priority = 0
+{cats}"""
+    write_if_changed(ini, body, 0o600)
+    chown_tree(ini.parent)
+    ok("sabnzbd: API key, login, folders and categories pre-seeded"
+       + (" (+ usenet server)" if server else ""))
+
+
+def cmd_preseed() -> None:
+    for app in ARR_APPS:
+        if is_on(app):
+            preseed_arr(app)
+    if is_on("qbittorrent"):
+        preseed_qbit()
+    if is_on("sabnzbd"):
+        preseed_sab()
+    if is_on("homepage"):
+        (paths()["appdata"] / "homepage").mkdir(parents=True, exist_ok=True)
+        cmd_homepage(restart=False)
+
+
+# --------------------------------------------------------------------------- http helpers
+def http(method: str, url: str, *, json_body=None, form=None, headers=None, timeout: int = 30,
+         opener=None):
+    """Returns (status, parsed body). status 0 = connection error."""
+    h = dict(headers or {})
+    data = None
+    if json_body is not None:
+        data = json.dumps(json_body).encode()
+        h.setdefault("Content-Type", "application/json")
+    elif form is not None:
+        data = urllib.parse.urlencode(form, doseq=True).encode()
+        h.setdefault("Content-Type", "application/x-www-form-urlencoded")
+    h.setdefault("Accept", "application/json")
+    req = urllib.request.Request(url, data=data, method=method, headers=h)
+    try:
+        with (opener or urllib.request.build_opener()).open(req, timeout=timeout) as r:
+            status, raw = r.status, r.read()
+    except urllib.error.HTTPError as e:
+        status, raw = e.code, e.read()
+    except (urllib.error.URLError, OSError) as e:
+        return 0, str(e)
+    text = raw.decode("utf-8", "replace")
+    try:
+        return status, (json.loads(text) if text.strip() else None)
+    except ValueError:
+        return status, text
+
+
+def wait_for(url: str, *, headers=None, timeout: int = 300, accept=(200,), what: str = "") -> bool:
+    deadline = time.time() + timeout
+    last = None
+    while time.time() < deadline:
+        status, _ = http("GET", url, headers=headers, timeout=10)
+        if status in accept:
+            return True
+        last = status
+        time.sleep(3)
+    warn(f"{what or url} did not come up within {timeout}s (last status {last})")
+    return False
+
+
+def docker(*args: str) -> bool:
+    return subprocess.run(["docker", *args], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+
+
+def container_running(name: str) -> bool:
+    r = subprocess.run(["docker", "inspect", "-f", "{{.State.Running}}", name],
+                       capture_output=True, text=True)
+    return r.returncode == 0 and r.stdout.strip() == "true"
+
+
+def set_fields(item: dict, values: dict) -> dict:
+    for f in item.get("fields", []):
+        if f.get("name") in values:
+            f["value"] = values[f["name"]]
+    return item
+
+
+# --------------------------------------------------------------------------- *arr
+class Arr:
+    def __init__(self, app: str):
+        self.app = app
+        c = CATALOG[app]
+        self.base = f"{local_url(app)}/api/{c['arr']}"
+        self.headers = {"X-Api-Key": S.get(api_key_name(app))}
+
+    def call(self, method: str, path: str, body=None, timeout: int = 60):
+        return http(method, self.base + path, json_body=body, headers=self.headers, timeout=timeout)
+
+    def wait(self) -> bool:
+        return wait_for(self.base + "/system/status", headers=self.headers, what=self.app)
+
+    def ensure_auth(self) -> None:
+        st, host = self.call("GET", "/config/host")
+        if st != 200 or not isinstance(host, dict):
+            return warn(f"{self.app}: could not read host config ({st})")
+        want_req = "disabledForLocalAddresses" if truthy(env("ARR_AUTH_LOCAL_BYPASS", "yes")) else "enabled"
+        if (host.get("username") == app_user() and str(host.get("authenticationMethod")).lower() == "forms"
+                and host.get("authenticationRequired") == want_req):
+            return
+        host.update(authenticationMethod="forms", authenticationRequired=want_req,
+                    username=app_user(), password=app_password(), passwordConfirmation=app_password())
+        st, body = self.call("PUT", f"/config/host/{host.get('id', 1)}", host)
+        if st in (200, 202):
+            ok(f"{self.app}: login set ({app_user()})")
+        else:
+            warn(f"{self.app}: setting login failed ({st}): {str(body)[:200]}")
+
+    def ensure_root_folder(self) -> None:
+        rel = env(CATALOG[self.app]["lib"])
+        path = f"/data/{rel}".rstrip("/")
+        st, folders = self.call("GET", "/rootfolder")
+        if st == 200 and any(f.get("path", "").rstrip("/") == path for f in folders):
+            return
+        body: dict = {"path": path}
+        if self.app == "lidarr":
+            _, qps = self.call("GET", "/qualityprofile")
+            _, mps = self.call("GET", "/metadataprofile")
+            body.update(name="Music", defaultQualityProfileId=(qps or [{}])[0].get("id", 1),
+                        defaultMetadataProfileId=(mps or [{}])[0].get("id", 1),
+                        defaultMonitorOption="all", defaultNewItemMonitorOption="all", defaultTags=[])
+        st, resp = self.call("POST", "/rootfolder", body)
+        if st in (200, 201):
+            ok(f"{self.app}: root folder {path}")
+        else:
+            warn(f"{self.app}: adding root folder {path} failed ({st}): {str(resp)[:200]}")
+
+    def ensure_from_schema(self, resource: str, implementation: str, name: str, fields: dict,
+                           extra: dict | None = None) -> None:
+        st, existing = self.call("GET", f"/{resource}")
+        if st == 200 and any(x.get("name") == name for x in existing or []):
+            return
+        st, schema = self.call("GET", f"/{resource}/schema")
+        item = next((s for s in (schema or []) if s.get("implementation") == implementation), None)
+        if not item:
+            return warn(f"{self.app}: no {implementation} in {resource} schema ({st})")
+        item = set_fields(dict(item), fields)
+        item["name"] = name
+        if "enable" in item:
+            item["enable"] = True
+        if resource == "notification":
+            for k in list(item):
+                if k.startswith("on") and isinstance(item[k], bool):
+                    item[k] = bool(item.get("supports" + k[0].upper() + k[1:], True))
+        item.update(extra or {})
+        st, resp = self.call("POST", f"/{resource}", item, timeout=90)
+        if st not in (200, 201):
+            st2, resp2 = self.call("POST", f"/{resource}?forceSave=true", item, timeout=90)
+            if st2 in (200, 201):
+                warn(f"{self.app}: saved {name} but its connection test failed – check it in the UI")
+                return
+            return warn(f"{self.app}: adding {name} failed ({st}): {str(resp)[:300]}")
+        ok(f"{self.app}: added {resource} '{name}'")
+
+
+def wire_arr(app: str) -> None:
+    a = Arr(app)
+    if not a.wait():
+        return
+    a.ensure_auth()
+    c = CATALOG[app]
+    if app != "prowlarr":
+        a.ensure_root_folder()
+    cat_field = c.get("cat_field", "category")
+    cat = c.get("cat", "prowlarr")
+    if is_on("qbittorrent"):
+        a.ensure_from_schema("downloadclient", "QBittorrent", "qBittorrent", {
+            "host": internal_host("qbittorrent"), "port": 8080, "useSsl": False,
+            "username": app_user(), "password": app_password(), cat_field: cat})
+    if is_on("sabnzbd"):
+        a.ensure_from_schema("downloadclient", "Sabnzbd", "SABnzbd", {
+            "host": internal_host("sabnzbd"), "port": 8080, "useSsl": False,
+            "apiKey": S.get("SABNZBD_API_KEY"), cat_field: cat})
+    if app == "prowlarr":
+        for target in ("sonarr", "radarr", "lidarr"):
+            if is_on(target):
+                a.ensure_from_schema("applications", target.capitalize(), CATALOG[target]["title"], {
+                    "prowlarrUrl": internal_url("prowlarr"), "baseUrl": internal_url(target),
+                    "apiKey": S.get(api_key_name(target))}, {"syncLevel": "fullSync"})
+    elif is_on("plex") and S.get("PLEX_TOKEN"):
+        a.ensure_from_schema("notification", "PlexServer", "Plex", {
+            "host": env("HOST_IP"), "port": 32400, "useSsl": False,
+            "authToken": S.get("PLEX_TOKEN"), "updateLibrary": True})
+
+
+# --------------------------------------------------------------------------- qBittorrent / SABnzbd
+def wire_qbit() -> None:
+    base = local_url("qbittorrent")
+    if not wait_for(base + "/api/v2/app/version", accept=(200, 401, 403), what="qbittorrent"):
+        return
+    opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+    hdr = {"Referer": base, "Origin": base}
+    st, body = http("POST", base + "/api/v2/auth/login", form={"username": app_user(), "password": app_password()},
+                    headers=hdr, opener=opener)
+    if st != 200 or str(body).strip() != "Ok.":
+        return warn(f"qbittorrent: login failed ({st} {str(body)[:60]}) – was the config created before nebula?")
+    dl = env("DL_TORRENTS", "torrents")
+    _, cats = http("GET", base + "/api/v2/torrents/categories", headers=hdr, opener=opener)
+    for cat in ("tv", "movies", "music", "prowlarr"):
+        if not isinstance(cats, dict) or cat not in cats:
+            http("POST", base + "/api/v2/torrents/createCategory",
+                 form={"category": cat, "savePath": f"/data/{dl}/{cat}"}, headers=hdr, opener=opener)
+    prefs = {"save_path": f"/data/{dl}", "temp_path_enabled": False, "web_ui_host_header_validation_enabled": False}
+    http("POST", base + "/api/v2/app/setPreferences", form={"json": json.dumps(prefs)}, headers=hdr, opener=opener)
+    ok("qbittorrent: categories tv/movies/music ready")
+
+
+def wire_sab() -> None:
+    url = f"{local_url('sabnzbd')}/api?mode=version&output=json&apikey={S.get('SABNZBD_API_KEY')}"
+    if wait_for(url, what="sabnzbd"):
+        ok("sabnzbd: API key verified")
+        if not env("USENET_HOST"):
+            warn("sabnzbd: no usenet server configured – add one in SABnzbd (Config > Servers)")
+
+
+# --------------------------------------------------------------------------- Bazarr
+def wire_bazarr() -> None:
+    cfg = paths()["appdata"] / "bazarr" / "config" / "config.yaml"
+    deadline = time.time() + 240
+    while not cfg.exists() and time.time() < deadline:
+        time.sleep(3)
+    if not cfg.exists():
+        return warn("bazarr: config.yaml never appeared")
+    try:
+        import yaml  # type: ignore
+    except ImportError:
+        return warn("bazarr: python3-yaml missing; skipping")
+
+    def desired_changes(data: dict) -> bool:
+        changed = False
+        general = data.setdefault("general", {})
+        for app in ("sonarr", "radarr"):
+            if not is_on(app):
+                continue
+            want = {"ip": app, "port": CATALOG[app]["port"], "apikey": S.get(api_key_name(app)),
+                    "base_url": "/", "ssl": False}
+            section = data.setdefault(app, {})
+            if any(section.get(k) != v for k, v in want.items()) or not general.get(f"use_{app}"):
+                section.update(want)
+                general[f"use_{app}"] = True
+                changed = True
+        auth = data.setdefault("auth", {})
+        pw = hashlib.md5(app_password().encode()).hexdigest()
+        if auth.get("type") != "form" or auth.get("username") != app_user() or auth.get("password") != pw:
+            auth.update(type="form", username=app_user(), password=pw)
+            changed = True
+        return changed
+
+    data = yaml.safe_load(cfg.read_text()) or {}
+    if desired_changes(data):
+        docker("stop", "bazarr")
+        data = yaml.safe_load(cfg.read_text()) or {}
+        desired_changes(data)
+        cfg.write_text(yaml.safe_dump(data, default_flow_style=False, sort_keys=False))
+        chown_tree(cfg.parent)
+        docker("start", "bazarr")
+        ok("bazarr: connected to " + ", ".join(a for a in ("sonarr", "radarr") if is_on(a)) + "; login set")
+        warn("bazarr: pick your subtitle languages + providers once in the Bazarr UI (Settings > Languages)")
+    key = (data.get("auth") or {}).get("apikey")
+    if key:
+        S.set("BAZARR_API_KEY", key)
+
+
+# --------------------------------------------------------------------------- Plex
+def plex_prefs() -> Path:
+    return paths()["appdata"] / "plex" / "Library" / "Application Support" / "Plex Media Server" / "Preferences.xml"
+
+
+def plex_token() -> str:
+    p = plex_prefs()
+    if not p.exists():
+        return ""
+    try:
+        return ET.parse(p).getroot().get("PlexOnlineToken", "")
+    except ET.ParseError:
+        return ""
+
+
+def wire_plex() -> None:
+    base = local_url("plex")
+    if not wait_for(base + "/identity", what="plex"):
+        return
+    token = ""
+    for _ in range(20):
+        token = plex_token()
+        if token:
+            break
+        time.sleep(3)
+    if not token:
+        return warn(f"plex: not claimed yet – open http://{env('HOST_IP')}:32400/web, sign in, then run: nebula wire")
+    S.set("PLEX_TOKEN", token)
+    q = {"X-Plex-Token": token}
+    st, body = http("GET", f"{base}/library/sections?{urllib.parse.urlencode(q)}")
+    have = set()
+    if st == 200 and isinstance(body, dict):
+        for d in body.get("MediaContainer", {}).get("Directory", []) or []:
+            for loc in d.get("Location", []) or []:
+                have.add(loc.get("path", "").rstrip("/"))
+    libs = [("Movies", "movie", "tv.plex.agents.movie", "Plex Movie", "LIB_MOVIES"),
+            ("TV Shows", "show", "tv.plex.agents.series", "Plex TV Series", "LIB_TV"),
+            ("Music", "artist", "tv.plex.agents.music", "Plex Music", "LIB_MUSIC")]
+    for name, typ, agent, scanner, var in libs:
+        path = f"/data/{env(var)}".rstrip("/")
+        if path in have:
+            continue
+        params = dict(q, name=name, type=typ, agent=agent, scanner=scanner, language="en-US", location=path)
+        st, resp = http("POST", f"{base}/library/sections?{urllib.parse.urlencode(params)}")
+        if st in (200, 201):
+            ok(f"plex: library '{name}' -> {path}")
+        else:
+            warn(f"plex: creating library {name} failed ({st})")
+
+
+# --------------------------------------------------------------------------- Jellyfin
+JF_AUTH = 'MediaBrowser Client="Nebula", Device="nebula", DeviceId="nebula-setup", Version="1.0"'
+
+
+def wire_jellyfin() -> None:
+    base = local_url("jellyfin")
+    if not wait_for(base + "/System/Info/Public", what="jellyfin"):
+        return
+    _, pub = http("GET", base + "/System/Info/Public")
+    hdr = {"Authorization": JF_AUTH}
+    if isinstance(pub, dict) and not pub.get("StartupWizardCompleted"):
+        http("POST", base + "/Startup/Configuration", headers=hdr,
+             json_body={"UICulture": "en-US", "MetadataCountryCode": "US", "PreferredMetadataLanguage": "en"})
+        http("GET", base + "/Startup/User", headers=hdr)
+        http("POST", base + "/Startup/User", headers=hdr, json_body={"Name": app_user(), "Password": app_password()})
+        http("POST", base + "/Startup/RemoteAccess", headers=hdr,
+             json_body={"EnableRemoteAccess": True, "EnableAutomaticPortMapping": False})
+        st, _ = http("POST", base + "/Startup/Complete", headers=hdr)
+        if st in (200, 204):
+            ok("jellyfin: setup wizard completed")
+    st, auth = http("POST", base + "/Users/AuthenticateByName", headers=hdr,
+                    json_body={"Username": app_user(), "Pw": app_password()})
+    if st != 200 or not isinstance(auth, dict):
+        return warn(f"jellyfin: login as {app_user()} failed ({st})")
+    tok = {"Authorization": f'{JF_AUTH}, Token="{auth["AccessToken"]}"'}
+    _, keys = http("GET", base + "/Auth/Keys", headers=tok)
+    items = (keys or {}).get("Items", []) if isinstance(keys, dict) else []
+    mine = next((k for k in items if k.get("AppName") == "nebula-homepage"), None)
+    if not mine:
+        http("POST", base + "/Auth/Keys?app=nebula-homepage", headers=tok)
+        _, keys = http("GET", base + "/Auth/Keys", headers=tok)
+        items = (keys or {}).get("Items", []) if isinstance(keys, dict) else []
+        mine = next((k for k in items if k.get("AppName") == "nebula-homepage"), None)
+    if mine:
+        S.set("JELLYFIN_API_KEY", mine.get("AccessToken", ""))
+    _, folders = http("GET", base + "/Library/VirtualFolders", headers=tok)
+    have = {loc.rstrip("/") for f in (folders or []) for loc in f.get("Locations", [])} if isinstance(folders, list) else set()
+    for name, ctype, var in (("Movies", "movies", "LIB_MOVIES"), ("Shows", "tvshows", "LIB_TV"), ("Music", "music", "LIB_MUSIC")):
+        path = f"/data/{env(var)}".rstrip("/")
+        if path in have:
+            continue
+        q = urllib.parse.urlencode({"name": name, "collectionType": ctype, "paths": path, "refreshLibrary": "true"})
+        st, _ = http("POST", f"{base}/Library/VirtualFolders?{q}", headers=tok, json_body={"LibraryOptions": {}})
+        if st in (200, 204):
+            ok(f"jellyfin: library '{name}' -> {path}")
+        else:
+            warn(f"jellyfin: creating library {name} failed ({st})")
+
+
+# --------------------------------------------------------------------------- Immich
+def wire_immich() -> None:
+    base = local_url("immich") + "/api"
+    if not wait_for(base + "/server/ping", timeout=600, what="immich"):
+        return
+    _, cfg = http("GET", base + "/server/config")
+    if isinstance(cfg, dict) and not cfg.get("isInitialized", True):
+        st, resp = http("POST", base + "/auth/admin-sign-up",
+                        json_body={"email": app_email(), "password": app_password(), "name": app_user()})
+        if st in (200, 201):
+            ok(f"immich: admin account {app_email()} created")
+        else:
+            return warn(f"immich: admin sign-up failed ({st}): {str(resp)[:200]}")
+    existing = S.get("IMMICH_API_KEY")
+    if existing:
+        st, _ = http("GET", base + "/users/me", headers={"x-api-key": existing})
+        if st == 200:
+            return
+    st, login = http("POST", base + "/auth/login", json_body={"email": app_email(), "password": app_password()})
+    if st not in (200, 201) or not isinstance(login, dict):
+        return warn(f"immich: login as {app_email()} failed ({st})")
+    bearer = {"Authorization": f"Bearer {login['accessToken']}"}
+    st, key = http("POST", base + "/api-keys", headers=bearer,
+                   json_body={"name": "nebula-homepage", "permissions": ["all"]})
+    if st in (200, 201) and isinstance(key, dict) and key.get("secret"):
+        S.set("IMMICH_API_KEY", key["secret"])
+        ok("immich: API key created for Homepage")
+    else:
+        warn(f"immich: creating API key failed ({st})")
+
+
+# --------------------------------------------------------------------------- Nginx Proxy Manager
+def npm_token() -> str:
+    base = local_url("npm") + "/api"
+    for ident, secret in ((app_email(), app_password()), ("admin@example.com", "changeme")):
+        st, body = http("POST", base + "/tokens", json_body={"identity": ident, "secret": secret})
+        if st == 200 and isinstance(body, dict) and body.get("token"):
+            if ident == "admin@example.com":
+                hdr = {"Authorization": f"Bearer {body['token']}"}
+                _, me = http("GET", base + "/users/me", headers=hdr)
+                uid = (me or {}).get("id", 1) if isinstance(me, dict) else 1
+                http("PUT", f"{base}/users/{uid}", headers=hdr, json_body={
+                    "name": app_user(), "nickname": app_user(), "email": app_email(),
+                    "roles": ["admin"], "is_disabled": False})
+                st2, _ = http("PUT", f"{base}/users/{uid}/auth", headers=hdr, json_body={
+                    "type": "password", "current": "changeme", "secret": app_password()})
+                if st2 == 200:
+                    ok(f"npm: default admin replaced with {app_email()}")
+                return npm_token_login(app_email(), app_password()) or body["token"]
+            return body["token"]
+    return ""
+
+
+def npm_token_login(ident: str, secret: str) -> str:
+    st, body = http("POST", local_url("npm") + "/api/tokens", json_body={"identity": ident, "secret": secret})
+    return body.get("token", "") if st == 200 and isinstance(body, dict) else ""
+
+
+def proxy_targets() -> list[tuple[str, str, int]]:
+    out = []
+    for app in enabled():
+        if app == "npm":
+            out.append((CATALOG[app]["sub"], "npm", 81))
+        else:
+            out.append((CATALOG[app]["sub"], internal_host(app), CATALOG[app]["cport"]))
+    if env("DOCKERMGR_WEB_IMAGE"):
+        out.append(("dockermgr", "dockermgr-web", int(env("DOCKERMGR_WEB_CONTAINER_PORT", "8080"))))
+    return out
+
+
+def wire_npm() -> None:
+    base = local_url("npm") + "/api"
+    if not wait_for(base + "/", what="nginx proxy manager"):
+        return
+    token = npm_token()
+    if not token:
+        return warn("npm: could not log in (neither your APP_EMAIL/APP_PASSWORD nor the defaults worked)")
+    ok(f"npm: logged in as {app_email()}")
+    domain = env("DOMAIN")
+    if not domain or not truthy(env("NPM_CREATE_PROXY_HOSTS", "yes")):
+        return
+    hdr = {"Authorization": f"Bearer {token}"}
+    cert_id = 0
+    if env("CLOUDFLARE_DNS_API_TOKEN"):
+        wildcard = f"*.{domain}"
+        _, certs = http("GET", base + "/nginx/certificates", headers=hdr)
+        for c in certs or []:
+            if wildcard in c.get("domain_names", []):
+                cert_id = c["id"]
+        if not cert_id:
+            info(f"npm: requesting Let's Encrypt certificate for {wildcard} (can take a few minutes)...")
+            st, c = http("POST", base + "/nginx/certificates", headers=hdr, timeout=600, json_body={
+                "provider": "letsencrypt", "nice_name": wildcard, "domain_names": [wildcard, domain],
+                "meta": {"letsencrypt_email": app_email(), "letsencrypt_agree": True, "dns_challenge": True,
+                         "dns_provider": "cloudflare", "propagation_seconds": 30,
+                         "dns_provider_credentials": f"dns_cloudflare_api_token = {env('CLOUDFLARE_DNS_API_TOKEN')}"}})
+            if st in (200, 201) and isinstance(c, dict):
+                cert_id = c["id"]
+                ok(f"npm: certificate for {wildcard} issued")
+            else:
+                warn(f"npm: certificate request failed ({st}): {str(c)[:300]}")
+    if cert_id:
+        S.set("NPM_CERT_ID", str(cert_id))
+    _, hosts = http("GET", base + "/nginx/proxy-hosts", headers=hdr)
+    have = {d for h in (hosts or []) for d in h.get("domain_names", [])} if isinstance(hosts, list) else set()
+    for sub, target, port in proxy_targets():
+        fqdn = f"{sub}.{domain}"
+        if fqdn in have:
+            continue
+        st, resp = http("POST", base + "/nginx/proxy-hosts", headers=hdr, json_body={
+            "domain_names": [fqdn], "forward_scheme": "http", "forward_host": target, "forward_port": port,
+            "access_list_id": 0, "certificate_id": cert_id, "ssl_forced": bool(cert_id),
+            "http2_support": bool(cert_id), "hsts_enabled": False, "hsts_subdomains": False,
+            "block_exploits": True, "caching_enabled": False, "allow_websocket_upgrade": True,
+            "advanced_config": "", "locations": [], "meta": {"letsencrypt_agree": False, "dns_challenge": False}})
+        if st in (200, 201):
+            ok(f"npm: {fqdn} -> {target}:{port}")
+        else:
+            warn(f"npm: proxy host {fqdn} failed ({st}): {str(resp)[:200]}")
+
+
+# --------------------------------------------------------------------------- wire
+WIRE_ORDER = ["npm", "qbittorrent", "sabnzbd", "plex", "jellyfin", "sonarr", "radarr", "lidarr",
+              "prowlarr", "bazarr", "immich"]
+WIRERS = {"npm": wire_npm, "qbittorrent": wire_qbit, "sabnzbd": wire_sab, "plex": wire_plex,
+          "jellyfin": wire_jellyfin, "bazarr": wire_bazarr, "immich": wire_immich,
+          **{a: (lambda a=a: wire_arr(a)) for a in ARR_APPS}}
+
+
+def cmd_wire(only: list[str]) -> None:
+    for app in WIRE_ORDER:
+        if not is_on(app) or (only and app not in only):
+            continue
+        info(f"Configuring {app}...")
+        try:
+            WIRERS[app]()
+        except Exception as e:  # keep going – one app must not stop the rest
+            warn(f"{app}: unexpected error while configuring: {e!r}")
+
+
+# --------------------------------------------------------------------------- Homepage
+def public_href(app: str) -> str:
+    c = CATALOG[app]
+    if env("DOMAIN") and is_on("npm") and truthy(env("NPM_CREATE_PROXY_HOSTS", "yes")):
+        scheme = "https" if S.get("NPM_CERT_ID") else "http"
+        return f"{scheme}://{c['sub']}.{env('DOMAIN')}{c.get('path', '')}"
+    return f"http://{env('HOST_IP', 'localhost')}:{c['port']}{c.get('path', '')}"
+
+
+def homepage_widget(app: str) -> dict | None:
+    url = internal_url(app)
+    if app in ARR_APPS or app == "bazarr":
+        key = S.get(api_key_name(app))
+        return {"type": app, "url": url, "key": key} if key else None
+    if app == "qbittorrent":
+        return {"type": "qbittorrent", "url": url, "username": app_user(), "password": app_password()}
+    if app == "sabnzbd":
+        return {"type": "sabnzbd", "url": url, "key": S.get("SABNZBD_API_KEY")}
+    if app == "plex":
+        return {"type": "plex", "url": url, "key": S.get("PLEX_TOKEN")} if S.get("PLEX_TOKEN") else None
+    if app == "jellyfin":
+        k = S.get("JELLYFIN_API_KEY")
+        return {"type": "jellyfin", "url": url, "key": k, "enableBlocks": True, "enableNowPlaying": True} if k else None
+    if app == "immich":
+        k = S.get("IMMICH_API_KEY")
+        return {"type": "immich", "url": url, "key": k, "version": 2} if k else None
+    if app == "npm":
+        return {"type": "npm", "url": url, "username": app_email(), "password": app_password()}
+    return None
+
+
+def homepage_services() -> list:
+    groups: dict[str, list] = {g: [] for g in GROUPS}
+    for app in enabled():
+        c = CATALOG[app]
+        if "group" not in c:
+            continue
+        svc = {"icon": c["icon"], "href": public_href(app), "description": c["desc"],
+               "server": "local", "container": c.get("container", app)}
+        w = homepage_widget(app)
+        if w:
+            svc["widget"] = w
+        groups[c["group"]].append({c["title"]: svc})
+    if vpn_on():
+        groups["Downloads"].append({"VPN": {
+            "icon": "gluetun.png", "description": "qBittorrent's VPN tunnel", "server": "local",
+            "container": "gluetun",
+            "widget": {"type": "gluetun", "url": "http://gluetun:8000", "key": S.get("GLUETUN_API_KEY")}}})
+    if env("DOCKERMGR_WEB_IMAGE") or env("DOCKERMGR_WEB_REPO"):
+        svc = {"icon": "docker.png", "href": f"http://{env('HOST_IP')}:{env('DOCKERMGR_WEB_PORT', '8090')}",
+               "description": "Docker manager"}
+        if env("DOCKERMGR_WEB_IMAGE"):
+            svc.update(server="local", container="dockermgr-web")
+        groups["Infrastructure"].append({"dockermgr-web": svc})
+    return [{g: items} for g, items in groups.items() if items]
+
+
+def cmd_homepage(restart: bool = True) -> None:
+    if not is_on("homepage"):
+        return
+    d = paths()["appdata"] / "homepage"
+    services = homepage_services()
+    present = [next(iter(g)) for g in services]
+    columns = {"Media": 3, "Library": 3, "Downloads": 3, "Infrastructure": 3}
+    settings = {
+        "title": f"{env('HOST_NAME', 'nebula')}",
+        "description": "nebula home server",
+        "theme": "dark",
+        "color": "slate",
+        "headerStyle": "clean",
+        "statusStyle": "dot",
+        "hideVersion": True,
+        "useEqualHeights": True,
+        "target": "_blank",
+        "language": "en",
+        "quicklaunch": {"searchDescriptions": True, "hideVisitURL": False},
+        # "row" groups with N columns collapse to a single column on phones
+        "layout": {g: {"style": "row", "columns": columns.get(g, 3)} for g in present},
+    }
+    disks = ["/"] + mountpoints()
+    widgets = [
+        {"resources": {"label": "System", "cpu": True, "memory": True, "uptime": True}},
+        {"resources": {"label": "Storage", "expanded": True, "disk": disks}},
+        {"search": {"provider": "duckduckgo", "target": "_blank"}},
+        {"datetime": {"text_size": "md", "format": {"dateStyle": "medium", "timeStyle": "short", "hourCycle": "h23"}}},
+    ]
+    header = "# Generated by nebula (`nebula homepage`) – changes are overwritten.\n"
+    changed = False
+    changed |= write_if_changed(d / "settings.yaml", header + to_yaml(settings), 0o600)
+    changed |= write_if_changed(d / "services.yaml", header + to_yaml(services), 0o600)
+    changed |= write_if_changed(d / "widgets.yaml", header + to_yaml(widgets), 0o600)
+    changed |= write_if_changed(d / "docker.yaml", header + to_yaml({"local": {"socket": "/var/run/docker.sock"}}), 0o600)
+    if not (d / "bookmarks.yaml").exists():
+        write_if_changed(d / "bookmarks.yaml", "# Your bookmarks (nebula leaves this file alone)\n[]\n", 0o600)
+    for extra in ("custom.css", "custom.js"):
+        if not (d / extra).exists():
+            (d / extra).write_text("")
+    if changed:
+        ok(f"homepage: dashboard generated ({sum(len(next(iter(g.values()))) for g in services)} services)")
+        if restart and container_running("homepage"):
+            docker("restart", "homepage")
+
+
+# --------------------------------------------------------------------------- summary
+def cmd_summary() -> None:
+    rows = []
+    for app in enabled():
+        rows.append((CATALOG[app]["title"], public_href(app)))
+    if vpn_on():
+        rows.append(("gluetun (VPN)", "qBittorrent traffic goes through the VPN"))
+    print()
+    print(_c("1", "Your apps:"))
+    width = max((len(r[0]) for r in rows), default=10)
+    for name, url in rows:
+        print(f"  {name:<{width}}  {url}")
+    print()
+    print(_c("1", "Login for every app:"), f"user '{app_user()}'",
+          "(NPM/Immich: " + app_email() + ")",
+          "password from APP_PASSWORD" if env("APP_PASSWORD") else "password: run `nebula secrets`")
+    if is_on("plex") and not S.get("PLEX_TOKEN"):
+        print(f"  Plex is not claimed yet: open http://{env('HOST_IP')}:32400/web, sign in, then run `nebula wire plex sonarr radarr lidarr`")
+    if is_on("prowlarr"):
+        print("  Next: add your indexers in Prowlarr – they sync to Sonarr/Radarr/Lidarr automatically.")
+
+
+# --------------------------------------------------------------------------- main
+def main(argv: list[str]) -> int:
+    if not argv:
+        print(__doc__)
+        return 1
+    cmd, rest = argv[0], argv[1:]
+    if cmd == "secrets":
+        cmd_secrets()
+    elif cmd == "render":
+        cmd_render()
+    elif cmd == "preseed":
+        cmd_preseed()
+    elif cmd == "wire":
+        cmd_wire(rest)
+        cmd_homepage()
+    elif cmd == "homepage":
+        cmd_homepage()
+    elif cmd == "summary":
+        cmd_summary()
+    elif cmd == "qbit-hash":
+        print(qbit_password_hash(rest[0]))
+    else:
+        print(__doc__)
+        return 1
+    if WARNINGS and env("NEBULA_WARN_FILE"):
+        with open(env("NEBULA_WARN_FILE"), "a") as fh:
+            fh.writelines(w.replace("\n", " ") + "\n" for w in WARNINGS)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

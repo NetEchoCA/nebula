@@ -1,0 +1,138 @@
+#!/usr/bin/env bash
+# Shared helpers for nebula. Sourced by install.sh, bin/nebula and the steps.
+
+NEBULA_ETC="${NEBULA_ETC:-/etc/nebula}"
+NEBULA_CONF="${NEBULA_CONF:-$NEBULA_ETC/nebula.conf}"
+NEBULA_SECRETS="${NEBULA_SECRETS:-$NEBULA_ETC/secrets.env}"
+NEBULA_STATE="${NEBULA_STATE:-/var/lib/nebula}"
+NEBULA_LOG="${NEBULA_LOG:-/var/log/nebula-install.log}"
+
+if [[ -t 1 ]]; then
+  C_RESET=$'\033[0m'; C_BOLD=$'\033[1m'; C_DIM=$'\033[2m'
+  C_RED=$'\033[1;31m'; C_GREEN=$'\033[1;32m'; C_YELLOW=$'\033[1;33m'; C_MAGENTA=$'\033[1;35m'; C_CYAN=$'\033[1;36m'
+else
+  C_RESET=""; C_BOLD=""; C_DIM=""; C_RED=""; C_GREEN=""; C_YELLOW=""; C_MAGENTA=""; C_CYAN=""
+fi
+
+_ts() { date '+%H:%M:%S'; }
+_logfile() { [[ -w "$(dirname "$NEBULA_LOG")" ]] && printf '%s %s\n' "$(date -Is)" "$*" >>"$NEBULA_LOG" 2>/dev/null; return 0; }
+step()  { printf '\n%s==>%s %s%s%s\n' "$C_MAGENTA" "$C_RESET" "$C_BOLD" "$*" "$C_RESET"; _logfile "STEP $*"; }
+info()  { printf '%s[%s]%s %s\n' "$C_CYAN" "$(_ts)" "$C_RESET" "$*"; _logfile "INFO $*"; }
+ok()    { printf '%s[ ok ]%s %s\n' "$C_GREEN" "$C_RESET" "$*"; _logfile "OK   $*"; }
+warn()  { printf '%s[warn]%s %s\n' "$C_YELLOW" "$C_RESET" "$*" >&2; _logfile "WARN $*"; NEBULA_WARNINGS+=("$*"); }
+die()   { printf '%s[fail]%s %s\n' "$C_RED" "$C_RESET" "$*" >&2; _logfile "FAIL $*"; exit 1; }
+declare -ga NEBULA_WARNINGS=()
+
+require_root() { [[ $EUID -eq 0 ]] || die "Run as root (sudo $0)."; }
+
+# ---- prompting (works when the script itself is piped into sh) -------------
+NONINTERACTIVE="${NONINTERACTIVE:-0}"
+have_tty() { [[ $NONINTERACTIVE != 1 ]] && { : </dev/tty; } 2>/dev/null; }
+
+# ask VAR "Question" [default]   – default falls back to the variable's current value
+ask() {
+  local __var=$1 __q=$2 __def=${3-${!1-}} __ans
+  if ! have_tty; then printf -v "$__var" '%s' "$__def"; return 0; fi
+  printf '%s?%s %s%s: ' "$C_CYAN" "$C_RESET" "$__q" "${__def:+ ${C_DIM}[$__def]${C_RESET}}" >/dev/tty
+  IFS= read -r __ans </dev/tty || true
+  printf -v "$__var" '%s' "${__ans:-$__def}"
+}
+
+# ask_secret VAR "Question"  – hidden input, asks twice; empty keeps the current value
+ask_secret() {
+  local __var=$1 __q=$2 __a __b __cur=${!1-}
+  if ! have_tty; then return 0; fi
+  while true; do
+    printf '%s?%s %s%s: ' "$C_CYAN" "$C_RESET" "$__q" "${__cur:+ ${C_DIM}[keep current]${C_RESET}}" >/dev/tty
+    IFS= read -rs __a </dev/tty || true; printf '\n' >/dev/tty
+    if [[ -z $__a ]]; then printf -v "$__var" '%s' "$__cur"; return 0; fi
+    printf '  confirm: ' >/dev/tty
+    IFS= read -rs __b </dev/tty || true; printf '\n' >/dev/tty
+    [[ $__a == "$__b" ]] && { printf -v "$__var" '%s' "$__a"; return 0; }
+    printf '  %sdid not match, try again%s\n' "$C_YELLOW" "$C_RESET" >/dev/tty
+  done
+}
+
+# ask_yn VAR "Question"  – stores yes/no; default from the current value
+ask_yn() {
+  local __var=$1 __q=$2 __def=${!1-no} __ans __hint
+  [[ $__def == yes ]] && __hint="Y/n" || __hint="y/N"
+  if ! have_tty; then return 0; fi
+  printf '%s?%s %s [%s]: ' "$C_CYAN" "$C_RESET" "$__q" "$__hint" >/dev/tty
+  IFS= read -r __ans </dev/tty || true
+  case "${__ans,,}" in
+    y|yes) printf -v "$__var" yes ;;
+    n|no)  printf -v "$__var" no ;;
+    *)     printf -v "$__var" '%s' "$__def" ;;
+  esac
+}
+
+is_yes() { [[ ${1,,} =~ ^(1|y|yes|true|on)$ ]]; }
+
+# ---- config ----------------------------------------------------------------
+load_config() {
+  [[ -r $NEBULA_CONF ]] || die "No config at $NEBULA_CONF"
+  set -a
+  # shellcheck disable=SC1090
+  source "$NEBULA_CONF"
+  # shellcheck disable=SC1090
+  [[ -r $NEBULA_SECRETS ]] && source "$NEBULA_SECRETS"
+  set +a
+  derive_config
+}
+
+# Values computed from the config, exported for the python engine.
+derive_config() {
+  set -a
+  NEBULA_HOME="${NEBULA_HOME:-/opt/nebula}"
+  STACK_DIR="$NEBULA_HOME/stack"
+  APPDATA="${APPDATA:-$NEBULA_HOME/appdata}"
+  SMB_CREDENTIALS_FILE="${SMB_CREDENTIALS_FILE:-/home/$ADMIN_USER/.smbcredentials}"
+  TZ="${TIMEZONE:-Etc/UTC}"
+  if id "$ADMIN_USER" >/dev/null 2>&1; then
+    PUID="$(id -u "$ADMIN_USER")"; PGID="$(id -g "$ADMIN_USER")"
+  else
+    PUID=1000; PGID=1000
+  fi
+  HOST_IP="$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<NF;i++) if($i=="src"){print $(i+1); exit}}')"
+  HOST_IP="${HOST_IP:-127.0.0.1}"
+  HOST_CIDR="$(ip -o -4 addr show 2>/dev/null | awk -v ip="$HOST_IP" '{split($4,a,"/"); if (a[1]==ip) {print $4; exit}}')"
+  HOST_NAME="$(hostname -s 2>/dev/null || hostname)"
+  HOST_FQDN="$(hostname -f 2>/dev/null || echo "$HOST_NAME")"
+  set +a
+}
+
+app_enabled() { [[ " $APPS " == *" $1 "* ]]; }
+
+# Iterate NAS shares: prints "remote<TAB>mountpoint" lines
+nas_shares() {
+  local entry
+  for entry in ${NAS_SHARES:-}; do
+    [[ $entry == *=* ]] || { warn "Ignoring NAS_SHARES entry without '=': $entry"; continue; }
+    printf '%s\t%s\n' "${entry%%=*}" "${entry#*=}"
+  done
+}
+
+apt_install() {
+  DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "$@" >/dev/null
+}
+
+# Run the python engine with the current environment; its warnings join ours.
+# shellcheck disable=SC2153  # NEBULA_SRC is set by the caller
+nebula_py() {
+  local wf rc=0 line
+  wf="$(mktemp)"
+  NEBULA_WARN_FILE="$wf" python3 "$NEBULA_SRC/lib/nebula.py" "$@" || rc=$?
+  while IFS= read -r line; do [[ -n $line ]] && NEBULA_WARNINGS+=("$line"); done <"$wf"
+  rm -f "$wf"
+  return "$rc"
+}
+
+# Compose wrapper bound to the nebula stack
+nebula_compose() {
+  local files=() f
+  [[ -r $STACK_DIR/enabled-files ]] || die "Stack not rendered yet; run: nebula deploy"
+  while IFS= read -r f; do [[ -n $f ]] && files+=(-f "$STACK_DIR/$f"); done <"$STACK_DIR/enabled-files"
+  (cd "$STACK_DIR" && docker compose --project-name nebula --project-directory "$STACK_DIR" \
+      --env-file "$STACK_DIR/.env" "${files[@]}" "$@")
+}

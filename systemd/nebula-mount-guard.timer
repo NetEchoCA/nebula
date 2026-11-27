@@ -1,0 +1,11 @@
+[Unit]
+Description=Check NAS mounts at boot and every 5 minutes
+
+[Timer]
+OnBootSec=45s
+OnUnitActiveSec=5min
+AccuracySec=15s
+Unit=nebula-mount-guard.service
+
+[Install]
+WantedBy=timers.target

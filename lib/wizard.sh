@@ -1,0 +1,162 @@
+#!/usr/bin/env bash
+# First-run wizard: asks the important questions and writes /etc/nebula/nebula.conf.
+
+ALL_APPS=(homepage npm sonarr radarr lidarr prowlarr bazarr qbittorrent sabnzbd plex jellyfin immich code-server)
+declare -A APP_DESC=(
+  [homepage]="Homepage dashboard (auto-configured)"
+  [npm]="Nginx Proxy Manager (reverse proxy + SSL)"
+  [sonarr]="Sonarr (TV)"            [radarr]="Radarr (movies)"
+  [lidarr]="Lidarr (music)"         [prowlarr]="Prowlarr (indexers)"
+  [bazarr]="Bazarr (subtitles)"     [qbittorrent]="qBittorrent (torrents)"
+  [sabnzbd]="SABnzbd (usenet)"      [plex]="Plex Media Server"
+  [jellyfin]="Jellyfin (media server)" [immich]="Immich (photos)"
+  [code-server]="VS Code in the browser"
+)
+
+WIZARD_VARS=(
+  SERVER_HOSTNAME TIMEZONE ADMIN_USER ADMIN_PASSWORD_HASH SUDO_USERS SSH_GITHUB_KEYS
+  NAS_HOST NAS_SHARES SMB_USERNAME SMB_PASSWORD SMB_DOMAIN SMB_VERSION
+  MEDIA_ROOT PHOTOS_ROOT APPS APP_USERNAME APP_PASSWORD APP_EMAIL
+  QBIT_VPN VPN_SERVICE_PROVIDER VPN_TYPE WIREGUARD_PRIVATE_KEY WIREGUARD_ADDRESSES
+  OPENVPN_USER OPENVPN_PASSWORD SERVER_COUNTRIES
+  USENET_HOST USENET_PORT USENET_SSL USENET_USERNAME USENET_PASSWORD USENET_CONNECTIONS
+  DOMAIN CLOUDFLARE_DNS_API_TOKEN DOCKERMGR_WEB_REPO DOCKERMGR_WEB_IMAGE
+)
+
+run_wizard() {
+  step "Setup wizard"
+  info "Press Enter to accept the [default]. Everything can be changed later in $NEBULA_CONF."
+
+  # Defaults: the existing config if there is one, otherwise the example.
+  # shellcheck disable=SC1090,SC1091
+  if [[ -f $NEBULA_CONF ]]; then source "$NEBULA_CONF"; else source "$NEBULA_SRC/nebula.conf.example"; fi
+  [[ -n ${SERVER_HOSTNAME:-} ]] || SERVER_HOSTNAME="$(hostname -s)"
+  local cur_tz
+  cur_tz="$(timedatectl show -p Timezone --value 2>/dev/null || cat /etc/timezone 2>/dev/null || true)"
+  [[ -f $NEBULA_CONF || -z $cur_tz || $cur_tz == Etc/UTC ]] || TIMEZONE="$cur_tz"
+
+  printf '\n%s-- Server --%s\n' "$C_BOLD" "$C_RESET" >/dev/tty
+  ask SERVER_HOSTNAME "Hostname"
+  ask TIMEZONE "Timezone (e.g. America/Toronto)"
+
+  printf '\n%s-- Users --%s\n' "$C_BOLD" "$C_RESET" >/dev/tty
+  ask ADMIN_USER "Stack admin account to create (owns the apps + NAS credentials)"
+  if ! id "$ADMIN_USER" >/dev/null 2>&1 && [[ -z $ADMIN_PASSWORD_HASH ]]; then
+    local pw=""
+    ask_secret pw "Password for $ADMIN_USER (blank = generate one)"
+    [[ -n $pw ]] && ADMIN_PASSWORD_HASH="$(openssl passwd -6 -stdin <<<"$pw")"
+  fi
+  ask SUDO_USERS "Your personal admin user(s), space separated"
+  ask SSH_GITHUB_KEYS "Import SSH keys from GitHub user (blank = skip)"
+
+  printf '\n%s-- NAS --%s\n' "$C_BOLD" "$C_RESET" >/dev/tty
+  ask NAS_HOST "NAS address (blank = no NAS)"
+  if [[ -n $NAS_HOST ]]; then
+    ask NAS_SHARES "Shares as share=mountpoint, space separated"
+    ask SMB_USERNAME "SMB username"
+    ask_secret SMB_PASSWORD "SMB password"
+    ask SMB_VERSION "SMB version"
+  else
+    NAS_SHARES=""
+  fi
+  local first_mp="${NAS_SHARES%% *}"; first_mp="${first_mp#*=}"
+  [[ -n $first_mp && $MEDIA_ROOT == /mnt/nas/media && " $NAS_SHARES " != *"=/mnt/nas/media "* ]] && MEDIA_ROOT="$first_mp"
+  ask MEDIA_ROOT "Folder holding media + downloads (mounted as /data in apps)"
+
+  printf '\n%s-- Apps --%s\n' "$C_BOLD" "$C_RESET" >/dev/tty
+  local a sel=() v
+  for a in "${ALL_APPS[@]}"; do
+    if [[ " $APPS " == *" $a "* ]]; then v=yes; else v=no; fi
+    ask_yn v "Install ${APP_DESC[$a]}?"
+    [[ $v == yes ]] && sel+=("$a")
+  done
+  APPS="${sel[*]}"
+
+  if app_enabled immich; then
+    [[ $PHOTOS_ROOT == /mnt/nas/media/photos && $MEDIA_ROOT != /mnt/nas/media ]] && PHOTOS_ROOT="$MEDIA_ROOT/photos"
+    ask PHOTOS_ROOT "Immich photo library folder"
+  fi
+
+  ask APP_USERNAME "Login username for all apps"
+  ask_secret APP_PASSWORD "Login password for all apps (blank = generate one)"
+  while [[ $APP_PASSWORD == *"'"* ]]; do
+    warn "Single quotes are not supported in the app password."; APP_PASSWORD=""
+    ask_secret APP_PASSWORD "Login password for all apps (blank = generate one)"
+  done
+  if app_enabled npm || app_enabled immich; then
+    ask APP_EMAIL "Email (NPM/Immich login, Let's Encrypt contact)"
+  fi
+
+  if app_enabled qbittorrent; then
+    ask_yn QBIT_VPN "Route qBittorrent through a VPN (gluetun)?"
+    if [[ $QBIT_VPN == yes ]]; then
+      ask VPN_SERVICE_PROVIDER "VPN provider (gluetun name, e.g. mullvad, protonvpn, airvpn)"
+      ask VPN_TYPE "VPN type (wireguard/openvpn)"
+      if [[ $VPN_TYPE == wireguard ]]; then
+        ask_secret WIREGUARD_PRIVATE_KEY "WireGuard private key"
+        ask WIREGUARD_ADDRESSES "WireGuard address (e.g. 10.64.0.2/32)"
+      else
+        ask OPENVPN_USER "OpenVPN username"
+        ask_secret OPENVPN_PASSWORD "OpenVPN password"
+      fi
+      ask SERVER_COUNTRIES "Server countries (blank = any)"
+    fi
+  fi
+
+  if app_enabled sabnzbd; then
+    ask USENET_HOST "Usenet server host (blank = set up later in SABnzbd)"
+    if [[ -n $USENET_HOST ]]; then
+      ask USENET_PORT "Usenet port"
+      ask USENET_USERNAME "Usenet username"
+      ask_secret USENET_PASSWORD "Usenet password"
+      ask USENET_CONNECTIONS "Usenet connections"
+    fi
+  fi
+
+  if app_enabled npm; then
+    ask DOMAIN "Domain for <app>.DOMAIN proxy hosts (blank = skip)"
+    [[ -n $DOMAIN ]] && ask_secret CLOUDFLARE_DNS_API_TOKEN "Cloudflare API token for a wildcard cert (blank = skip)"
+  fi
+
+  printf '\n%s-- dockermgr-web --%s\n' "$C_BOLD" "$C_RESET" >/dev/tty
+  ask DOCKERMGR_WEB_REPO "dockermgr-web git repo URL (blank = skip)"
+  [[ -z $DOCKERMGR_WEB_REPO ]] && ask DOCKERMGR_WEB_IMAGE "...or dockermgr-web docker image (blank = skip)"
+
+  write_config
+}
+
+write_config() {
+  local old_umask; old_umask="$(umask)"; umask 077
+  {
+    if [[ -f $NEBULA_CONF ]]; then
+      # keep the user's file, drop any previous wizard block
+      sed '/^# >>> nebula wizard >>>/,/^# <<< nebula wizard <<</d' "$NEBULA_CONF"
+    else
+      cat "$NEBULA_SRC/nebula.conf.example"
+    fi
+    printf '\n# >>> nebula wizard >>> (answers from %s; these override the values above)\n' "$(date -I)"
+    local v
+    for v in "${WIZARD_VARS[@]}"; do printf '%s=%q\n' "$v" "${!v-}"; done
+    printf '# <<< nebula wizard <<<\n'
+  } >"$NEBULA_CONF.new"
+  umask "$old_umask"
+  mv "$NEBULA_CONF.new" "$NEBULA_CONF"
+  chmod 600 "$NEBULA_CONF"
+  ok "Saved $NEBULA_CONF"
+}
+
+validate_config() {
+  local errs=() a
+  [[ $ADMIN_USER =~ ^[a-z_][a-z0-9_-]*$ ]] || errs+=("ADMIN_USER '$ADMIN_USER' is not a valid user name")
+  for a in $APPS; do
+    [[ " ${ALL_APPS[*]} " == *" $a "* ]] || errs+=("Unknown app in APPS: $a")
+  done
+  [[ ${APP_PASSWORD:-} == *"'"* ]] && errs+=("APP_PASSWORD must not contain single quotes")
+  if [[ -n ${NAS_SHARES:-} && -z ${NAS_HOST:-} ]]; then errs+=("NAS_SHARES is set but NAS_HOST is empty"); fi
+  if is_yes "${QBIT_VPN:-no}" && [[ -z ${VPN_SERVICE_PROVIDER:-} ]]; then errs+=("QBIT_VPN=yes needs VPN_SERVICE_PROVIDER"); fi
+  [[ -d /usr/share/zoneinfo/${TIMEZONE:-x} ]] || [[ -f /usr/share/zoneinfo/${TIMEZONE:-x} ]] || errs+=("Unknown TIMEZONE '${TIMEZONE:-}'")
+  if ((${#errs[@]})); then
+    for a in "${errs[@]}"; do printf '%s[fail]%s %s\n' "$C_RED" "$C_RESET" "$a" >&2; done
+    die "Fix $NEBULA_CONF (or run: nebula deploy --reconfigure)"
+  fi
+}
