@@ -107,15 +107,18 @@ CLOUDFLARE_DNS_API_TOKEN=""        # optional: wildcard Let's Encrypt cert via C
 NPM_CREATE_PROXY_HOSTS="yes"
 
 # ---- Tailscale ----------------------------------------------------------------
-# Installs Tailscale on the host so every app is reachable from your devices at
-# http://<TS_HOSTNAME>:<port> (or the 100.x address), without opening ports.
+# Installs Tailscale on the host and (by default) makes it a subnet router for
+# your LAN, so from any tailnet device you use the normal LAN IPs – the apps at
+# http://192.168.1.x:<port>, the NAS, anything else at home. See docs/tailscale.md.
 TAILSCALE="no"
 TS_AUTHKEY=""                      # tskey-auth-... from https://login.tailscale.com/admin/settings/keys
                                    # blank = the installer prints a login link to click
 TS_HOSTNAME=""                     # blank = the server's hostname
-TS_ADVERTISE_ROUTES=""             # "auto" = share this server's LAN (e.g. reach the NAS remotely),
-                                   # or CIDRs like "192.168.1.0/24"; approve them in the admin console
-TS_EXIT_NODE="no"                  # "yes" = offer this server as an exit node
+TS_ADVERTISE_ROUTES="auto"         # "auto" = this server's LAN subnet (detected), or CIDRs like
+                                   # "192.168.1.0/24,192.168.20.0/24"; blank = no subnet routing
+TS_TAGS=""                         # e.g. "tag:nebula" – lets a tailnet autoApprover approve the routes
+TS_API_KEY=""                      # optional API access token: nebula approves the routes itself
+TS_EXIT_NODE="no"                  # "yes" = also offer this server as an exit node
 TS_SSH="no"                        # "yes" = enable Tailscale SSH
 TS_EXTRA_ARGS=""                   # extra flags for the first `tailscale up`
 

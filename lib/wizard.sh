@@ -21,7 +21,7 @@ WIZARD_VARS=(
   OPENVPN_USER OPENVPN_PASSWORD SERVER_COUNTRIES
   USENET_HOST USENET_PORT USENET_SSL USENET_USERNAME USENET_PASSWORD USENET_CONNECTIONS
   DOMAIN CLOUDFLARE_DNS_API_TOKEN DOCKERMGR_WEB_REPO DOCKERMGR_WEB_TOKEN DOCKERMGR_WEB_IMAGE
-  TAILSCALE TS_AUTHKEY TS_ADVERTISE_ROUTES TS_SSH
+  TAILSCALE TS_AUTHKEY TS_ADVERTISE_ROUTES TS_API_KEY TS_SSH
 )
 
 run_wizard() {
@@ -123,7 +123,13 @@ run_wizard() {
   ask_yn TAILSCALE "Join this server to your Tailscale network?"
   if [[ $TAILSCALE == yes ]]; then
     ask_secret TS_AUTHKEY "Tailscale auth key (blank = click a login link during install)"
-    ask TS_ADVERTISE_ROUTES "Share your LAN over Tailscale? (auto / CIDRs / blank = no)"
+    local lan; derive_config
+    lan="$(python3 -c 'import ipaddress,sys; print(ipaddress.ip_interface(sys.argv[1]).network)' "$HOST_CIDR" 2>/dev/null || true)"
+    ask TS_ADVERTISE_ROUTES "Advertise your LAN${lan:+ ($lan)} so LAN IPs work over Tailscale? (auto / CIDRs / none)"
+    [[ ${TS_ADVERTISE_ROUTES,,} == none ]] && TS_ADVERTISE_ROUTES=""
+    if [[ -n $TS_ADVERTISE_ROUTES ]]; then
+      ask_secret TS_API_KEY "Tailscale API access token to approve the route automatically (blank = approve in admin console)"
+    fi
     ask_yn TS_SSH "Enable Tailscale SSH?"
   fi
 

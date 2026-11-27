@@ -28,7 +28,7 @@ nebula deploy
 |---|---|
 | `base` | apt upgrade, base packages, hostname, timezone, unattended security upgrades, installs the `nebula` command |
 | `users` | creates the **stack admin** (`ADMIN_USER`, default `nebula`) and your personal admins (`SUDO_USERS`, e.g. `netecho`) with sudo + docker; optional SSH keys from GitHub |
-| `tailscale` | optional (`TAILSCALE=yes`): installs Tailscale, joins your tailnet (auth key or a login link), can share your LAN as a subnet route, act as an exit node, enable Tailscale SSH |
+| `tailscale` | optional (`TAILSCALE=yes`): installs Tailscale, joins your tailnet (auth key or a login link), and makes the server a **subnet router** so your LAN IPs work from anywhere ([docs/tailscale.md](docs/tailscale.md)). The route can be approved automatically. It can also be an exit node and enable Tailscale SSH. |
 | `nas` | writes `~nebula/.smbcredentials`, a managed block in `/etc/fstab`, **locks the mountpoints**, mounts the shares, creates the folder layout, installs the mount guard |
 | `docker` | Docker Engine + compose plugin from Docker's apt repo, log rotation |
 | `stack` | renders `/opt/nebula/stack`, pre-seeds app configs, pulls and starts the containers, wires the apps together, generates Homepage |
