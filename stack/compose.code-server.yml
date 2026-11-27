@@ -1,5 +1,5 @@
-# VS Code in the browser. The nebula stack folder is mounted as a workspace so
-# you can edit compose files and app configs from anywhere.
+# VS Code in the browser. The app folders (DOCKER_ROOT) and nebula's files are
+# mounted as workspaces so you can edit compose files and app configs from anywhere.
 services:
   code-server:
     image: lscr.io/linuxserver/code-server:latest
@@ -13,6 +13,7 @@ services:
       - DEFAULT_WORKSPACE=/config/workspace
     volumes:
       - ${APPDATA}/code-server:/config
+      - ${DOCKER_ROOT}:/config/workspace/apps
       - ${NEBULA_HOME}:/config/workspace/nebula
     ports:
       - "8443:8443"

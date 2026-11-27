@@ -9,7 +9,7 @@ step_base() {
   apt-get update -qq
   apt-get -y -qq -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold upgrade >/dev/null
 
-  local pkgs=(sudo curl wget ca-certificates gnupg git jq openssl rsync nano less htop
+  local pkgs=(sudo curl wget ca-certificates gnupg git jq openssl rsync nano less htop whiptail python3-venv
               python3 python3-yaml cifs-utils e2fsprogs util-linux iproute2 psmisc)
   is_yes "${UNATTENDED_UPGRADES:-yes}" && pkgs+=(unattended-upgrades)
   # shellcheck disable=SC2206

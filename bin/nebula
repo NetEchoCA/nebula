@@ -22,10 +22,12 @@ ${C_BOLD}nebula${C_RESET} – home server toolkit
 
   ${C_BOLD}Apps${C_RESET}
     status               containers + NAS mounts
-    up|down|restart|pull|logs|ps [app]
-                         docker compose for the nebula stack
+    up|down|restart|pull|logs|ps [app ...]
+                         docker compose for all apps, or just the named ones
     upgrade              pull new images and recreate changed containers
-    compose ...          any other docker compose command
+    compose APP ...      any other docker compose command for one app
+                         (apps live in DOCKER_ROOT, one folder each; dockermgr-web
+                          at http://<server>:5050 does the same from a browser)
 
   ${C_BOLD}NAS${C_RESET}
     mounts               check / repair NAS mounts now (runs the guard)
@@ -68,14 +70,29 @@ case $cmd in
       printf '\n%sTailscale%s\n  %s\n' "$C_BOLD" "$C_RESET" \
         "$(tailscale status --self --peers=false 2>/dev/null | head -1 || echo 'not connected')"
     fi
-    printf '\n%sContainers%s\n' "$C_BOLD" "$C_RESET"
-    nebula_compose ps --format 'table {{.Name}}\t{{.Status}}\t{{.Ports}}' ;;
-  up)       need_root up "$@"; load_config; nebula_compose up -d "$@" ;;
-  down)     need_root down "$@"; load_config; nebula_compose down "$@" ;;
-  restart|pull|ps|logs|stop|start)
-            need_root "$cmd" "$@"; load_config; nebula_compose "$cmd" "$@" ;;
-  upgrade)  need_root upgrade; load_config; nebula_compose pull && nebula_compose up -d --remove-orphans
+    printf '\n%sApps%s (%s)\n' "$C_BOLD" "$C_RESET" "$STACK_DIR"
+    docker ps -a --filter network=nebula --format 'table {{.Names}}\t{{.Status}}\t{{.Ports}}'
+    docker ps -a --filter name='^plex$' --format '{{.Names}}\t{{.Status}}\t(host network)' ;;
+  up|down|restart|pull|ps|logs|stop|start)
+    need_root "$cmd" "$@"; load_config
+    # Leading app names pick the apps; everything else goes to docker compose.
+    targets=() rest=()
+    for a in "$@"; do
+      if [[ $a != -* ]] && app="$(nebula_app_for "$a")"; then targets+=("$app"); else rest+=("$a"); fi
+    done
+    [[ $cmd == up ]] && { nebula_network; rest=(-d "${rest[@]}"); }
+    if ((${#targets[@]})); then
+      for app in $(printf '%s\n' "${targets[@]}" | awk '!seen[$0]++'); do nebula_compose_app "$app" "$cmd" "${rest[@]}"; done
+    elif [[ $cmd == logs ]]; then
+      die "Which app? e.g. nebula logs sonarr -f"
+    else
+      nebula_compose "$cmd" "${rest[@]}"
+    fi ;;
+  upgrade)  need_root upgrade; load_config; nebula_network
+            nebula_compose pull && nebula_compose up -d --remove-orphans
             docker image prune -f >/dev/null ;;
-  compose)  need_root compose "$@"; load_config; nebula_compose "$@" ;;
+  compose)  need_root compose "$@"; load_config
+            app="$(nebula_app_for "${1:?usage: nebula compose APP ARGS...}")" || die "No app '$1'"
+            shift; nebula_compose_app "$app" "$@" ;;
   *) usage; exit 1 ;;
 esac

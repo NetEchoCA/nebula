@@ -13,7 +13,7 @@
 main() {
   set -eu
 
-  NEBULA_REPO="${NEBULA_REPO:-https://github.com/netecho/nebula.git}"
+  NEBULA_REPO="${NEBULA_REPO:-https://github.com/NetEchoCA/nebula.git}"
   NEBULA_BRANCH="${NEBULA_BRANCH:-main}"
   NEBULA_SRC="${NEBULA_SRC:-/opt/nebula/src}"
 

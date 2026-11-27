@@ -20,7 +20,7 @@ WIZARD_VARS=(
   QBIT_VPN VPN_SERVICE_PROVIDER VPN_TYPE WIREGUARD_PRIVATE_KEY WIREGUARD_ADDRESSES
   OPENVPN_USER OPENVPN_PASSWORD SERVER_COUNTRIES
   USENET_HOST USENET_PORT USENET_SSL USENET_USERNAME USENET_PASSWORD USENET_CONNECTIONS
-  DOMAIN CLOUDFLARE_DNS_API_TOKEN DOCKERMGR_WEB_REPO DOCKERMGR_WEB_TOKEN DOCKERMGR_WEB_IMAGE
+  DOMAIN CLOUDFLARE_DNS_API_TOKEN DOCKERMGR_WEB DOCKERMGR_WEB_REPO DOCKERMGR_WEB_TOKEN
   TAILSCALE TS_AUTHKEY TS_ADVERTISE_ROUTES TS_API_KEY TS_SSH
 )
 
@@ -142,11 +142,9 @@ run_wizard() {
   fi
 
   printf '\n%s-- dockermgr-web --%s\n' "$C_BOLD" "$C_RESET" >/dev/tty
-  ask DOCKERMGR_WEB_REPO "dockermgr-web git repo URL (blank = skip)"
-  if [[ -n $DOCKERMGR_WEB_REPO ]]; then
-    ask_secret DOCKERMGR_WEB_TOKEN "GitHub token if the repo is private (blank = public repo)"
-  else
-    ask DOCKERMGR_WEB_IMAGE "...or dockermgr-web docker image (blank = skip)"
+  ask_yn DOCKERMGR_WEB "Install dockermgr-web (start/stop/update page for the apps)?"
+  if [[ $DOCKERMGR_WEB == yes ]]; then
+    ask DOCKERMGR_WEB_REPO "dockermgr-web git repo"
   fi
 
   write_config

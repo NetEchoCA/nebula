@@ -85,7 +85,8 @@ load_config() {
 derive_config() {
   set -a
   NEBULA_HOME="${NEBULA_HOME:-/opt/nebula}"
-  STACK_DIR="$NEBULA_HOME/stack"
+  DOCKER_ROOT="${DOCKER_ROOT:-/home/$ADMIN_USER/docker}"
+  STACK_DIR="$DOCKER_ROOT"
   APPDATA="${APPDATA:-$NEBULA_HOME/appdata}"
   SMB_CREDENTIALS_FILE="${SMB_CREDENTIALS_FILE:-/home/$ADMIN_USER/.smbcredentials}"
   TZ="${TIMEZONE:-Etc/UTC}"
@@ -128,11 +129,40 @@ nebula_py() {
   return "$rc"
 }
 
-# Compose wrapper bound to the nebula stack
+# ---- compose: one project per app folder in DOCKER_ROOT (dockermgr-web layout) ----
+nebula_apps() {
+  [[ -r $STACK_DIR/enabled-apps ]] || die "Apps not rendered yet; run: nebula deploy"
+  grep -v '^$' "$STACK_DIR/enabled-apps"
+}
+
+# The app folder that holds a service/container name (e.g. gluetun -> qbittorrent).
+nebula_app_for() {
+  local name=$1 d
+  [[ -f $STACK_DIR/$name/compose.yml ]] && { printf '%s' "$name"; return 0; }
+  for d in "$STACK_DIR"/*/; do
+    if grep -qE "^  $name:\$|container_name: \"?$name\"?\$" "$d/compose.yml" 2>/dev/null; then
+      basename "$d"; return 0
+    fi
+  done
+  return 1
+}
+
+# nebula_compose_app APP ARGS... – run with a clean environment so only the app's
+# .env applies, exactly as when dockermgr-web runs it (no drift, no surprise recreates).
+nebula_compose_app() {
+  local app=$1; shift
+  env -i PATH="$PATH" HOME="${HOME:-/root}" ${PLEX_CLAIM:+PLEX_CLAIM="$PLEX_CLAIM"} \
+    docker compose --project-directory "$STACK_DIR/$app" -f "$STACK_DIR/$app/compose.yml" "$@"
+}
+
+# nebula_compose ARGS... – the same compose command for every enabled app
 nebula_compose() {
-  local files=() f
-  [[ -r $STACK_DIR/enabled-files ]] || die "Stack not rendered yet; run: nebula deploy"
-  while IFS= read -r f; do [[ -n $f ]] && files+=(-f "$STACK_DIR/$f"); done <"$STACK_DIR/enabled-files"
-  (cd "$STACK_DIR" && docker compose --project-name nebula --project-directory "$STACK_DIR" \
-      --env-file "$STACK_DIR/.env" "${files[@]}" "$@")
+  local app
+  while IFS= read -r app; do
+    nebula_compose_app "$app" "$@"
+  done < <(nebula_apps)
+}
+
+nebula_network() {
+  docker network inspect nebula >/dev/null 2>&1 || docker network create nebula >/dev/null
 }

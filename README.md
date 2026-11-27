@@ -31,8 +31,8 @@ nebula deploy
 | `tailscale` | optional (`TAILSCALE=yes`): installs Tailscale, joins your tailnet (auth key or a login link), and can optionally make the server a **subnet router** so your LAN IPs work from anywhere ([docs/tailscale.md](docs/tailscale.md)). It's off by default, since only one machine per LAN needs it. The route can be approved automatically. It can also be an exit node and enable Tailscale SSH. |
 | `nas` | writes `~nebula/.smbcredentials`, a managed block in `/etc/fstab`, **locks the mountpoints**, mounts the shares, creates the folder layout, installs the mount guard |
 | `docker` | Docker Engine + compose plugin from Docker's apt repo, log rotation |
-| `stack` | renders `/opt/nebula/stack`, pre-seeds app configs, pulls and starts the containers, wires the apps together, generates Homepage |
-| `dockermgr` | installs dockermgr-web from `DOCKERMGR_WEB_REPO` (public, or private with `DOCKERMGR_WEB_TOKEN`) or `DOCKERMGR_WEB_IMAGE` |
+| `stack` | renders one folder per app in `DOCKER_ROOT` (`/home/nebula/docker/<app>/compose.yml`, the layout dockermgr-web manages), pre-seeds app configs, pulls and starts the containers, wires the apps together, generates Homepage |
+| `dockermgr` | installs [dockermgr-web](https://github.com/NetEchoCA/dockermgr-web) without prompts (deployment file + your app login), or upgrades it when its `VERSION` changes. It manages every app folder in `DOCKER_ROOT`. |
 
 Run individual steps with `nebula deploy --only nas,stack` or skip some with `--skip dockermgr`.
 To run it unattended, use `deploy.sh | sh -s -- --config https://…/my.conf` (a file path works too).
@@ -95,7 +95,7 @@ Hardlinks over SMB depend on the NAS. If yours doesn't support them, the *arr ap
 /etc/nebula/nebula.conf    your config (root only)
 /etc/nebula/secrets.env    generated API keys / passwords (root only)
 /opt/nebula/src            this repo
-/opt/nebula/stack          compose files + .env (cd here and `docker compose ps` works)
+/home/nebula/docker/<app>   one folder per app: compose.yml + .env (dockermgr-web manages these)
 /opt/nebula/appdata/<app>  app configs and databases (local disk)
 ```
 

@@ -25,7 +25,7 @@ def load_engine(tmp: Path, **overrides):
     env = {
         "NEBULA_SECRETS": str(tmp / "secrets.env"),
         "NEBULA_HOME": str(tmp / "nebula"),
-        "STACK_DIR": str(tmp / "nebula" / "stack"),
+        "STACK_DIR": str(tmp / "home" / "nebula" / "docker"),
         "APPDATA": str(tmp / "nebula" / "appdata"),
         "APPS": "homepage npm sonarr radarr lidarr prowlarr bazarr qbittorrent sabnzbd plex jellyfin immich code-server",
         "APP_USERNAME": "admin",
@@ -104,6 +104,7 @@ class SecretsTests(EngineTest):
         self.assertEqual(out, first["SONARR_API_KEY"])
 
 
+@unittest.skipUnless(yaml, "PyYAML not installed")
 class RenderTests(EngineTest):
     def render(self, **kw):
         n = load_engine(self.tmp, **kw)
@@ -111,45 +112,77 @@ class RenderTests(EngineTest):
         n.cmd_render()
         return n, Path(os.environ["STACK_DIR"])
 
-    def test_files_and_env(self):
-        n, stack = self.render()
-        files = (stack / "enabled-files").read_text().split()
-        self.assertEqual(files[0], "compose.base.yml")
-        self.assertIn("compose.qbittorrent.yml", files)
-        self.assertNotIn("compose.qbittorrent-vpn.yml", files)
-        envtext = (stack / ".env").read_text()
+    def test_one_folder_per_app(self):
+        n, root = self.render()
+        apps = (root / "enabled-apps").read_text().split()
+        self.assertEqual(apps, n.enabled())
+        for app in apps:
+            d = root / app
+            self.assertTrue((d / "compose.yml").exists(), app)
+            self.assertTrue((d / ".nebula-managed").exists(), app)
+            doc = yaml.safe_load((d / "compose.yml").read_text())
+            self.assertEqual(doc["networks"], {"default": {"name": "nebula", "external": True}})
+        envtext = (root / "sonarr" / ".env").read_text()
         self.assertIn("APP_PASSWORD='s3cret-Pass'", envtext)
-        self.assertIn("COMPOSE_FILE='" + ":".join(files) + "'", envtext)
         self.assertIn("192.168.1.50:3000", envtext)
+        self.assertIn(f"DOCKER_ROOT='{root}'", envtext)
+        self.assertEqual(oct((root / "sonarr" / ".env").stat().st_mode & 0o777), "0o600")
 
-    @unittest.skipUnless(yaml, "PyYAML not installed")
     def test_every_compose_variable_is_defined(self):
-        n, stack = self.render(QBIT_VPN="yes", VPN_SERVICE_PROVIDER="mullvad")
-        defined = set(re.findall(r"^([A-Z_]+)=", (stack / ".env").read_text(), re.M))
-        defined |= {"PLEX_CLAIM"}   # passed from the shell at `up` time
-        services = {}
-        for f in (stack / "enabled-files").read_text().split():
-            text = (stack / f).read_text()
-            doc = yaml.safe_load(text)
-            services.update(doc.get("services", {}))
+        n, root = self.render(QBIT_VPN="yes", VPN_SERVICE_PROVIDER="mullvad")
+        for app in (root / "enabled-apps").read_text().split():
+            d = root / app
+            defined = set(re.findall(r"^([A-Z_]+)=", (d / ".env").read_text(), re.M)) | {"PLEX_CLAIM"}
+            text = (d / "compose.yml").read_text()
             for var in re.findall(r"\$\{([A-Z_]+)(?::?-[^}]*)?\}", text):
-                self.assertIn(var, defined, f"{f} uses undefined ${{{var}}}")
-        self.assertEqual(services["qbittorrent"]["network_mode"], "service:gluetun")
-        self.assertIn("gluetun", services)
-        g = (stack / "gluetun.env").read_text()
+                self.assertIn(var, defined, f"{app}/compose.yml uses undefined ${{{var}}}")
+        qb = yaml.safe_load((root / "qbittorrent" / "compose.yml").read_text())["services"]
+        self.assertEqual(qb["qbittorrent"]["network_mode"], "service:gluetun")
+        self.assertEqual(qb["gluetun"]["env_file"], ["gluetun.env"])
+        g = (root / "qbittorrent" / "gluetun.env").read_text()
         self.assertIn("FIREWALL_OUTBOUND_SUBNETS='192.168.1.0/24'", g)
         self.assertIn('HTTP_CONTROL_SERVER_AUTH_DEFAULT_ROLE=\'{"auth":"apikey"', g)
         self.assertIn("VPN_SERVICE_PROVIDER='mullvad'", g)
 
-    def test_disabled_app_fragment_removed(self):
-        self.render()
-        n, stack = self.render(APPS="sonarr homepage")
-        names = {p.name for p in stack.glob("compose.*.yml")}
-        self.assertEqual(names - {"compose.generated.yml"}, {"compose.base.yml", "compose.sonarr.yml", "compose.homepage.yml"})
+    def test_homepage_gets_nas_mounts_merged(self):
+        n, root = self.render()
+        hp = yaml.safe_load((root / "homepage" / "compose.yml").read_text())["services"]["homepage"]
+        self.assertIn("/mnt/nas/media:/mnt/nas/media:ro", hp["volumes"])
+        self.assertIn("/var/run/docker.sock:/var/run/docker.sock:ro", hp["volumes"])
+
+    def test_disabled_app_folder_removed_but_user_folders_kept(self):
+        n, root = self.render()
+        (root / "myapp").mkdir()
+        (root / "myapp" / "compose.yml").write_text("services: {}\n")
+        n, root = self.render(APPS="sonarr homepage")
+        folders = {p.name for p in root.iterdir() if p.is_dir()}
+        self.assertEqual(folders, {"sonarr", "homepage", "myapp"})
 
     def test_single_quote_password_rejected(self):
         with self.assertRaises(SystemExit):
             self.render(APP_PASSWORD="it's")
+
+
+class DockermgrTests(EngineTest):
+    def test_keep_login_file_matches_dockermgr_format(self):
+        n = load_engine(self.tmp, DOCKERMGR_WEB_REPO="https://github.com/NetEchoCA/dockermgr-web.git")
+        n.cmd_secrets()
+        f = self.tmp / "login.json"
+        n.cmd_dockermgr_login(str(f))
+        c = json.loads(f.read_text())
+        self.assertEqual(c["username"], "admin")
+        algo, rounds, salt, digest = c["password_hash"].split("$")
+        self.assertEqual((algo, rounds), ("pbkdf2_sha256", "600000"))
+        self.assertEqual(hashlib.pbkdf2_hmac("sha256", b"s3cret-Pass", base64.b64decode(salt), 600000),
+                         base64.b64decode(digest))
+        self.assertEqual(oct(f.stat().st_mode & 0o777), "0o600")
+
+    def test_homepage_and_proxy_entries(self):
+        n = load_engine(self.tmp, DOCKERMGR_WEB_REPO="x", DOMAIN="home.example.com")
+        n.cmd_secrets()
+        self.assertIn(("dockermgr", "192.168.1.50", 5050), n.proxy_targets())
+        infra = next(g["Infrastructure"] for g in n.homepage_services() if "Infrastructure" in g)
+        self.assertEqual(next(iter(infra[0])), "Docker Manager")
 
 
 class PreseedTests(EngineTest):

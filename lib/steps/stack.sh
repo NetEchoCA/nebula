@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Step: stack – render compose files, pre-seed configs, start apps, wire them together.
+# Step: stack – render one folder per app in DOCKER_ROOT, pre-seed configs, start apps,
+# wire them together.
 
 _plex_claimed() {
   grep -qs 'PlexOnlineToken="[^"]' "$APPDATA/plex/Library/Application Support/Plex Media Server/Preferences.xml"
@@ -11,7 +12,7 @@ step_stack() {
   command -v docker >/dev/null || die "Docker is not installed (run the docker step first)"
 
   mkdir -p "$STACK_DIR" "$APPDATA"
-  chown "$PUID:$PGID" "$NEBULA_HOME" "$STACK_DIR" "$APPDATA"
+  chown "$PUID:$PGID" "$STACK_DIR" "$APPDATA"
 
   nebula_py secrets
   load_config
@@ -40,8 +41,9 @@ step_stack() {
   fi
 
   info "Starting apps..."
+  nebula_network
   nebula_compose up -d --remove-orphans
-  ((recreate_plex)) && nebula_compose up -d --force-recreate plex
+  ((recreate_plex)) && nebula_compose_app plex up -d --force-recreate
   ok "Containers started"
 
   info "Connecting apps to each other (API keys, download clients, libraries)..."
