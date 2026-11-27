@@ -85,10 +85,13 @@ load_config() {
 derive_config() {
   set -a
   NEBULA_HOME="${NEBULA_HOME:-/opt/nebula}"
-  DOCKER_ROOT="${DOCKER_ROOT:-/home/$ADMIN_USER/docker}"
+  # The admin account's real home (or where useradd will create it)
+  ADMIN_HOME="$(getent passwd "${ADMIN_USER:-}" 2>/dev/null | cut -d: -f6)"
+  ADMIN_HOME="${ADMIN_HOME:-/home/${ADMIN_USER:-ADMIN_USER_NOT_SET}}"
+  DOCKER_ROOT="${DOCKER_ROOT:-$ADMIN_HOME/docker}"
   STACK_DIR="$DOCKER_ROOT"
   APPDATA="${APPDATA:-$NEBULA_HOME/appdata}"
-  SMB_CREDENTIALS_FILE="${SMB_CREDENTIALS_FILE:-/home/$ADMIN_USER/.smbcredentials}"
+  SMB_CREDENTIALS_FILE="${SMB_CREDENTIALS_FILE:-$ADMIN_HOME/.smbcredentials}"
   TZ="${TIMEZONE:-Etc/UTC}"
   if id "$ADMIN_USER" >/dev/null 2>&1; then
     PUID="$(id -u "$ADMIN_USER")"; PGID="$(id -g "$ADMIN_USER")"

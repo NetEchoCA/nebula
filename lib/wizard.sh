@@ -41,7 +41,12 @@ run_wizard() {
   ask TIMEZONE "Timezone (e.g. America/Toronto)"
 
   printf '\n%s-- Users --%s\n' "$C_BOLD" "$C_RESET" >/dev/tty
-  ask ADMIN_USER "Stack admin account to create (owns the apps + NAS credentials)"
+  ask ADMIN_USER "Name of the admin account to create (owns the apps in ~/docker + NAS credentials)"
+  while [[ ! $ADMIN_USER =~ ^[a-z_][a-z0-9_-]*$ || $ADMIN_USER == root ]]; do
+    warn "Use lowercase letters, digits, - or _ (and not root)."
+    ADMIN_USER=""
+    ask ADMIN_USER "Name of the admin account to create"
+  done
   if ! id "$ADMIN_USER" >/dev/null 2>&1 && [[ -z $ADMIN_PASSWORD_HASH ]]; then
     local pw=""
     ask_secret pw "Password for $ADMIN_USER (blank = generate one)"
@@ -172,7 +177,11 @@ write_config() {
 
 validate_config() {
   local errs=() a
-  [[ $ADMIN_USER =~ ^[a-z_][a-z0-9_-]*$ ]] || errs+=("ADMIN_USER '$ADMIN_USER' is not a valid user name")
+  if [[ -z ${ADMIN_USER:-} ]]; then
+    errs+=("ADMIN_USER is required: the name of the admin account to create")
+  elif [[ ! $ADMIN_USER =~ ^[a-z_][a-z0-9_-]*$ || $ADMIN_USER == root ]]; then
+    errs+=("ADMIN_USER '$ADMIN_USER' is not a valid user name")
+  fi
   for a in $APPS; do
     [[ " ${ALL_APPS[*]} " == *" $a "* ]] || errs+=("Unknown app in APPS: $a")
   done

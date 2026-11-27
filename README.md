@@ -27,11 +27,11 @@ nebula deploy
 | Step | What happens |
 |---|---|
 | `base` | apt upgrade, base packages, hostname, timezone, unattended security upgrades, installs the `nebula` command |
-| `users` | creates the **stack admin** (`ADMIN_USER`, default `adminuser`) and your personal admins (`SUDO_USERS`, e.g. `netecho`) with sudo + docker; optional SSH keys from GitHub |
+| `users` | creates the **stack admin** (`ADMIN_USER`, a name you choose during setup) and your personal admins (`SUDO_USERS`, e.g. `netecho`) with sudo + docker; optional SSH keys from GitHub |
 | `tailscale` | optional (`TAILSCALE=yes`): installs Tailscale, joins your tailnet (auth key or a login link), and can optionally make the server a **subnet router** so your LAN IPs work from anywhere ([docs/tailscale.md](docs/tailscale.md)). It's off by default, since only one machine per LAN needs it. The route can be approved automatically. It can also be an exit node and enable Tailscale SSH. |
-| `nas` | writes `/home/adminuser/.smbcredentials`, a managed block in `/etc/fstab`, **locks the mountpoints**, mounts the shares, creates the folder layout, installs the mount guard |
+| `nas` | writes `~<admin>/.smbcredentials`, a managed block in `/etc/fstab`, **locks the mountpoints**, mounts the shares, creates the folder layout, installs the mount guard |
 | `docker` | Docker Engine + compose plugin from Docker's apt repo, log rotation |
-| `stack` | renders one folder per app in `DOCKER_ROOT` (`/home/adminuser/docker/<app>/compose.yml`, the layout dockermgr-web manages), pre-seeds app configs, pulls and starts the containers, wires the apps together, generates Homepage |
+| `stack` | renders one folder per app in `DOCKER_ROOT` (`/home/<admin>/docker/<app>/compose.yml`, the layout dockermgr-web manages), pre-seeds app configs, pulls and starts the containers, wires the apps together, generates Homepage |
 | `dockermgr` | installs [dockermgr-web](https://github.com/NetEchoCA/dockermgr-web) without prompts (deployment file + your app login), or upgrades it when its `VERSION` changes. It manages every app folder in `DOCKER_ROOT`. |
 
 Run individual steps with `nebula deploy --only nas,stack` or skip some with `--skip dockermgr`.
@@ -95,7 +95,7 @@ Hardlinks over SMB depend on the NAS. If yours doesn't support them, the *arr ap
 /etc/nebula/nebula.conf    your config (root only)
 /etc/nebula/secrets.env    generated API keys / passwords (root only)
 /opt/nebula/src            this repo
-/home/adminuser/docker/<app>   one folder per app: compose.yml + .env (dockermgr-web manages these)
+/home/<admin>/docker/<app>   one folder per app: compose.yml + .env (dockermgr-web manages these)
 /opt/nebula/appdata/<app>  app configs and databases (local disk)
 ```
 
