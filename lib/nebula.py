@@ -806,10 +806,67 @@ def wire_arr(app: str) -> None:
                 a.ensure_from_schema("applications", target.capitalize(), CATALOG[target]["title"], {
                     "prowlarrUrl": internal_url("prowlarr"), "baseUrl": internal_url(target),
                     "apiKey": S.get(api_key_name(target))}, {"syncLevel": "fullSync"})
+        wire_prowlarr_indexers(a)
     elif is_on("plex") and S.get("PLEX_TOKEN"):
         a.ensure_from_schema("notification", "PlexServer", "Plex", {
             "host": env("HOST_IP"), "port": 32400, "useSsl": False,
             "authToken": S.get("PLEX_TOKEN"), "updateLibrary": True})
+
+
+def prowlarr_indexer_specs() -> list[tuple[str, str]]:
+    """PROWLARR_INDEXERS="nzbgeek=KEY drunkenslug=KEY" plus NZBGEEK_API_KEY as a shortcut."""
+    specs: dict[str, str] = {}
+    if env("NZBGEEK_API_KEY"):
+        specs["nzbgeek"] = env("NZBGEEK_API_KEY")
+    for item in env("PROWLARR_INDEXERS").split():
+        if "=" in item:
+            name, key = item.split("=", 1)
+            specs[name.strip().lower()] = key.strip()
+    return list(specs.items())
+
+
+def _norm(s) -> str:
+    return re.sub(r"[^a-z0-9]", "", str(s or "").lower())
+
+
+def wire_prowlarr_indexers(a: "Arr") -> None:
+    """Add API-key indexers (NZBgeek, ...) to Prowlarr; its full sync pushes them to the *arrs."""
+    specs = prowlarr_indexer_specs()
+    if not specs:
+        return
+    st, existing = a.call("GET", "/indexer")
+    have = {_norm(x.get("definitionName")) for x in existing or []} | {_norm(x.get("name")) for x in existing or []}
+    todo = [(n, k) for n, k in specs if _norm(n) not in have]
+    if not todo:
+        return
+    st, schema = a.call("GET", "/indexer/schema", timeout=120)
+    if st != 200 or not isinstance(schema, list):
+        return warn(f"prowlarr: could not read the indexer list ({st})")
+    _, profiles = a.call("GET", "/appprofile")
+    profile_id = (profiles or [{}])[0].get("id", 1) if isinstance(profiles, list) else 1
+    added = False
+    for name, key in todo:
+        item = next((s for s in schema if _norm(s.get("definitionName")) == _norm(name)), None) \
+            or next((s for s in schema if _norm(s.get("name")) == _norm(name)), None)
+        if not item:
+            warn(f"prowlarr: no indexer called '{name}' (use the name shown in Prowlarr's Add Indexer list)")
+            continue
+        item = dict(item)
+        if not any(f.get("name") == "apiKey" for f in item.get("fields", [])):
+            warn(f"prowlarr: {item.get('name', name)} doesn't use an API key – add it in the Prowlarr UI")
+            continue
+        set_fields(item, {"apiKey": key})
+        item.update(enable=True, appProfileId=profile_id, priority=item.get("priority") or 25)
+        st, resp = a.call("POST", "/indexer", item, timeout=120)
+        if st in (200, 201):
+            ok(f"prowlarr: indexer {item.get('name', name)} added")
+            added = True
+        else:
+            msg = resp[0].get("errorMessage") if isinstance(resp, list) and resp and isinstance(resp[0], dict) else str(resp)[:200]
+            warn(f"prowlarr: adding {item.get('name', name)} failed ({st}): {msg} – check the API key")
+    if added:
+        a.call("POST", "/command", {"name": "ApplicationIndexerSync"})
+        ok("prowlarr: indexers synced to " + ", ".join(t for t in ("sonarr", "radarr", "lidarr") if is_on(t)))
 
 
 # --------------------------------------------------------------------------- qBittorrent / SABnzbd
@@ -1277,7 +1334,7 @@ def cmd_summary() -> None:
             print(f"  Over Tailscale: http://{parts[1]}:<port> or http://{parts[0]}:<port> from any of your devices")
     if is_on("plex") and not S.get("PLEX_TOKEN"):
         print(f"  Plex is not claimed yet: open http://{env('HOST_IP')}:32400/web, sign in, then run `nebula wire plex sonarr radarr lidarr`")
-    if is_on("prowlarr"):
+    if is_on("prowlarr") and not prowlarr_indexer_specs():
         print("  Next: add your indexers in Prowlarr – they sync to Sonarr/Radarr/Lidarr automatically.")
 
 

@@ -326,7 +326,65 @@ class FakeArr(BaseHTTPRequestHandler):
         self._send(202, self.state["host"])
 
 
+class FakeProwlarr(FakeArr):
+    def do_GET(self):
+        if not self._auth():
+            return
+        p = self.path.split("?")[0]
+        s = self.state
+        if p == "/api/v1/indexer":
+            return self._send(200, s["indexers"])
+        if p == "/api/v1/indexer/schema":
+            return self._send(200, [
+                {"name": "NZBgeek", "definitionName": "nzbgeek", "implementation": "Newznab", "protocol": "usenet",
+                 "fields": [{"name": "baseUrl", "value": "https://api.nzbgeek.info"}, {"name": "apiKey"}]},
+                {"name": "SomeTracker", "definitionName": "sometracker", "implementation": "Cardigann",
+                 "fields": [{"name": "username"}, {"name": "password"}]},
+            ])
+        if p == "/api/v1/appprofile":
+            return self._send(200, [{"id": 7, "name": "Standard"}])
+        self._send(404, {})
+
+    def do_POST(self):
+        if not self._auth():
+            return
+        p = self.path.split("?")[0]
+        body = self._body()
+        if p == "/api/v1/indexer":
+            self.state["indexers"].append(body)
+            return self._send(201, body)
+        if p == "/api/v1/command":
+            self.state["commands"].append(body["name"])
+            return self._send(201, body)
+        self._send(404, {})
+
+
 class WireTests(EngineTest):
+    def test_prowlarr_indexers(self):
+        srv = HTTPServer(("127.0.0.1", 0), FakeProwlarr)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            n = load_engine(self.tmp, APPS="prowlarr sonarr radarr", NZBGEEK_API_KEY="geekkey",
+                            PROWLARR_INDEXERS="sometracker=x nosuchindexer=y")
+            n.cmd_secrets()
+            FakeProwlarr.state = {"key": n.S.get("PROWLARR_API_KEY"), "indexers": [], "commands": []}
+            n.CATALOG["prowlarr"]["port"] = srv.server_address[1]
+            a = n.Arr("prowlarr")
+            n.wire_prowlarr_indexers(a)
+            n.wire_prowlarr_indexers(a)   # re-run: nothing new
+            st = FakeProwlarr.state
+            self.assertEqual([i["name"] for i in st["indexers"]], ["NZBgeek"])
+            geek = st["indexers"][0]
+            self.assertEqual({f["name"]: f.get("value") for f in geek["fields"]}["apiKey"], "geekkey")
+            self.assertEqual(geek["appProfileId"], 7)
+            self.assertTrue(geek["enable"])
+            self.assertEqual(st["commands"], ["ApplicationIndexerSync"])
+            self.assertTrue(any("doesn't use an API key" in w for w in n.WARNINGS))
+            self.assertTrue(any("nosuchindexer" in w for w in n.WARNINGS))
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
     def test_sonarr_wiring_is_idempotent(self):
         srv = HTTPServer(("127.0.0.1", 0), FakeArr)
         threading.Thread(target=srv.serve_forever, daemon=True).start()

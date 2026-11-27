@@ -47,7 +47,7 @@ To run it unattended, use `deploy.sh | sh -s -- --config https://…/my.conf` (a
 
 * **Single login.** `APP_USERNAME` / `APP_PASSWORD` is used everywhere. If you leave the password blank, one is generated; see `nebula secrets`.
 * **Sonarr / Radarr / Lidarr / Prowlarr.** `config.xml` is pre-seeded with a known API key and forms login (by default, no login is needed on your LAN). Root folders are created, and qBittorrent and SABnzbd are added as download clients with categories. Plex gets an "update library" connection once Plex is claimed.
-* **Prowlarr.** Sonarr, Radarr and Lidarr are added as applications (full sync). Indexers you add in Prowlarr then show up in all of them.
+* **Prowlarr.** Sonarr, Radarr and Lidarr are added as applications (full sync). **NZBgeek** (`NZBGEEK_API_KEY`) and any other API-key indexer (`PROWLARR_INDEXERS="name=key ..."`) are added and pushed to all of them. Indexers you add later in Prowlarr sync the same way.
 * **qBittorrent.** Login (PBKDF2 hash), save paths, and the tv/movies/music categories. With the VPN option, it runs inside gluetun's network, so the kill switch is built in.
 * **SABnzbd.** API keys, login, folders, categories, a host whitelist, and your usenet server if you set `USENET_*`.
 * **Bazarr.** Connected to Sonarr and Radarr, with login set.
@@ -59,7 +59,7 @@ To run it unattended, use `deploy.sh | sh -s -- --config https://…/my.conf` (a
 
 ### Still manual (needs your accounts or taste)
 
-* Indexers in Prowlarr, and your usenet provider if you didn't set it in the config.
+* Indexers that need a username/password or cookies (most private torrent trackers), and your usenet provider if you didn't set it in the config.
 * Bazarr subtitle languages and providers.
 * Plex, if you skipped the claim prompt. Sign in at `http://SERVER:32400/web`, then run `nebula wire plex sonarr radarr lidarr`.
 
