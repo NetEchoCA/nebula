@@ -25,7 +25,7 @@ def load_engine(tmp: Path, **overrides):
     env = {
         "NEBULA_SECRETS": str(tmp / "secrets.env"),
         "NEBULA_HOME": str(tmp / "nebula"),
-        "STACK_DIR": str(tmp / "home" / "nebula" / "docker"),
+        "STACK_DIR": str(tmp / "home" / "adminuser" / "docker"),
         "APPDATA": str(tmp / "nebula" / "appdata"),
         "APPS": "homepage npm sonarr radarr lidarr prowlarr bazarr qbittorrent sabnzbd plex jellyfin immich code-server",
         "APP_USERNAME": "admin",

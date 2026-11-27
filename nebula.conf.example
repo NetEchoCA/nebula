@@ -19,7 +19,7 @@ UNATTENDED_UPGRADES="yes"          # automatic Debian security updates
 # The stack admin account nebula creates. It gets sudo + docker, owns the
 # docker apps (their PUID/PGID), and keeps the NAS credentials in
 # ~/.smbcredentials.
-ADMIN_USER="nebula"
+ADMIN_USER="adminuser"
 ADMIN_PASSWORD_HASH=""             # optional: output of `openssl passwd -6`; blank = ask (or generate)
 
 # Your personal admin login(s). Created if missing, given sudo + docker.

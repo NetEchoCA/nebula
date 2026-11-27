@@ -142,7 +142,7 @@ def paths() -> dict[str, Path]:
     home = Path(env("NEBULA_HOME", "/opt/nebula"))
     return {
         "home": home,
-        "stack": Path(env("STACK_DIR", env("DOCKER_ROOT", "/home/nebula/docker"))),
+        "stack": Path(env("STACK_DIR", env("DOCKER_ROOT", "/home/adminuser/docker"))),
         "appdata": Path(env("APPDATA", str(home / "appdata"))),
     }
 
