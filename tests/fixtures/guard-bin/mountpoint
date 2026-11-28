@@ -1,0 +1,2 @@
+#!/usr/bin/env bash
+mp=${*: -1}; grep -qxF "$mp" "$FAKE/mounted" 2>/dev/null

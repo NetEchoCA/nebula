@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+args="$*"; mp=${*: -1}
+case $args in
+  *--fstab*SOURCE*) echo "//127.0.0.1/media" ;;
+  *--fstab*FSTYPE*) echo "cifs" ;;
+  *TARGET*--target*) echo "/" ;;
+  *FSTYPE*--target*) grep -qxF "$mp" "$FAKE/mounted" && echo cifs || echo ext4 ;;
+esac

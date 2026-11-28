@@ -91,12 +91,26 @@ This stops apps from filling the local disk when the NAS is offline.
 
 1. **Locked mountpoints.** Every mountpoint, e.g. `/mnt/nas/media`, is an empty directory set to `chmod 000` and `chattr +i` (immutable) while nothing is mounted. Nothing can write into it, not even root inside a container. Mounting on top of it works normally. A parent that only holds mountpoints, such as `/mnt/nas`, is made immutable too.
 2. **Boot never hangs, and Docker doesn't wait.** fstab entries use `nofail` and a 30 s mount timeout. Docker starts straight away whether or not the NAS is up, so apps that don't use it are never held back.
-3. **The guard.** `nebula-mount-guard` runs the moment each share mounts (at boot or later), 45 s after boot, and every 5 minutes. It:
-   * remounts missing shares and lazy-unmounts hung ones first;
-   * restarts containers using a share after it was remounted;
-   * detects containers that see a *stale* view (they started before the share was mounted) by reading `/proc/<pid>/mountinfo`, and restarts them;
-   * with `NAS_STOP_APPS_WHEN_DOWN=yes`, stops those containers while the share is offline and starts them again when it's back;
-   * optionally posts to `NOTIFY_URL` (for example an ntfy topic) when a share goes down or comes back.
+3. **The guard.** `nebula-mount-guard` runs 45 s after boot, the moment each share mounts, and 5 minutes
+   after each check finishes (so checks never overlap). On each run it:
+   * **locks the folder under each mountpoint,** even while the share is mounted (reached through a bind
+     mount of the disk below). Data already hidden there is reported with its size and an alert; it's never
+     locked over or deleted;
+   * **checks every container that uses a share,** found fresh each run so new apps are covered. Each share
+     folder in the container is checked in the container's own mount table. If a container sees the local
+     folder, it's restarted and checked again; if it still can't see the share, you get an alert.
+     Containers that **failed to start** (Docker recorded an error) are started, and ones you stopped on
+     purpose are left alone;
+   * **handles a frozen share** (mounted but not responding) by lazily unmounting it, then treating it as
+     offline;
+   * **handles an offline share** by stopping its apps (`NAS_STOP_APPS_WHEN_DOWN`), sending one alert,
+     waiting for the NAS to answer on its SMB/NFS port (every 30 s, up to `GUARD_WAIT` = 30 min per check),
+     mounting it from fstab (retrying every 15 s), then bringing the apps back and sending the all-clear;
+   * **starts a container that uses another container's network** (qBittorrent behind gluetun) only once
+     that container is running and healthy.
+
+   This replaces the older `media-stack-recover` watchdog and covers everything it did, plus alerts,
+   frozen shares, stopping apps during an outage, and runs triggered by mounts.
 
 Run it by hand with `nebula mounts`, or see status with `nebula status`. Logs: `journalctl -t nebula-mount-guard`.
 

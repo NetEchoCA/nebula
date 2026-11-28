@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+echo "mount $*" >>"$FAKE/docker.log"
+[[ $1 == --bind ]] && exit 1
+[[ -e $FAKE/mount-ok ]] || exit 32
+echo "$1" >>"$FAKE/mounted"; chmod 755 "$1"   # a real mount covers the locked folder

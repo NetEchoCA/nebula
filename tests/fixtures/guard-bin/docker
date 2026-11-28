@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Fake docker for tests/test_guard.sh. State: $FAKE/c/<name> = status|pid|label|error|netmode|health|mounts
+C=$FAKE/c; echo "docker $*" >>"$FAKE/docker.log"
+get() { cut -d'|' -f"$2" "$C/$1"; }
+set_f() { awk -F'|' -v OFS='|' -v f="$2" -v v="$3" '{$f=v; print}' "$C/$1" >"$C/$1.new" && mv "$C/$1.new" "$C/$1"; }
+newpid() { local p=$(( $(get "$1" 2) + 1000 )); set_f "$1" 2 "$p"; mkdir -p "$FAKE/proc/$p"
+  cp "$FAKE/mountinfo.${FIXED_VIEW:-good}" "$FAKE/proc/$p/mountinfo"; }
+case $1 in
+  info) exit 0 ;;
+  ps) ls "$C" ;;
+  inspect)
+    fmt=$3; shift 3
+    for id in "$@"; do
+      n=$id; [[ -f $C/$n ]] || exit 1
+      IFS='|' read -r st pid lab err net hl mounts <"$C/$n"
+      case $fmt in
+        *'{{.Name}}|{{.State.Status}}'*) echo "/$n|$st|$pid|$lab|$err|$net|$hl|$mounts" ;;
+        *'.State.Running'*) [[ $st == running ]] && echo true || echo false ;;
+        *'.State.Health'*) echo "${hl:-none}" ;;
+        *'{{.Name}}'*) echo "/$n" ;;
+      esac
+    done ;;
+  restart) n=${*: -1}; set_f "$n" 1 running; newpid "$n" ;;
+  start)   n=$2; [[ -n ${FAIL_START:-} && $n == "$FAIL_START" ]] && exit 1; set_f "$n" 1 running; set_f "$n" 4 ""; newpid "$n" ;;
+  stop)    n=${*: -1}; set_f "$n" 1 exited; set_f "$n" 2 0 ;;
+esac

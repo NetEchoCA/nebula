@@ -81,10 +81,23 @@ _write_credentials() {
   fi
 }
 
+# Mount options. SMB_MOUNT_OPTS (e.g. taken over from an existing server's fstab) is kept
+# as is, minus on-demand mounting; nebula only adds what boot safety needs.
 _mount_opts() {
-  local opts
-  if [[ -f $SMB_CREDENTIALS_FILE ]]; then opts="credentials=$SMB_CREDENTIALS_FILE"; else opts="guest"; fi
-  opts+=",uid=$PUID,gid=$PGID,file_mode=0664,dir_mode=0775,iocharset=utf8,vers=${SMB_VERSION:-3.0}"
+  local opts o out=""
+  if [[ -n ${SMB_MOUNT_OPTS:-} ]]; then
+    IFS=',' read -ra parts <<<"$SMB_MOUNT_OPTS"
+    for o in "${parts[@]}"; do
+      case $o in ""|x-systemd.automount|x-systemd.idle-timeout=*|noauto|_netdev|nofail|x-systemd.after=*|x-systemd.mount-timeout=*) ;;
+        *) out+="${out:+,}$o" ;; esac
+    done
+    opts=$out
+    [[ ,$opts, == *,credentials=* || ,$opts, == *,guest,* || ,$opts, == *,username=* ]] || \
+      { if [[ -f $SMB_CREDENTIALS_FILE ]]; then opts="credentials=$SMB_CREDENTIALS_FILE,$opts"; else opts="guest,$opts"; fi; }
+  else
+    if [[ -f $SMB_CREDENTIALS_FILE ]]; then opts="credentials=$SMB_CREDENTIALS_FILE"; else opts="guest"; fi
+    opts+=",uid=$PUID,gid=$PGID,file_mode=0664,dir_mode=0775,iocharset=utf8,vers=${SMB_VERSION:-3.0}"
+  fi
   opts+=",_netdev,nofail,x-systemd.after=network-online.target,x-systemd.mount-timeout=30"
   [[ -n ${SMB_EXTRA_OPTS:-} ]] && opts+=",$SMB_EXTRA_OPTS"
   printf '%s' "$opts"
@@ -240,6 +253,8 @@ step_nas() {
   systemctl daemon-reload
   if [[ -n ${NAS_SHARES:-} ]]; then
     systemctl enable --now nebula-mount-guard.timer >/dev/null 2>&1
+    # first run now: locks the folders under mounted shares and checks every container
+    systemctl start --no-block nebula-mount-guard.service
     ok "nebula-mount-guard active (on each share mount, after boot, every 5 minutes)"
   else
     systemctl disable --now nebula-mount-guard.timer >/dev/null 2>&1 || true

@@ -7,5 +7,6 @@ After=network-online.target remote-fs.target docker.service
 [Service]
 Type=oneshot
 ExecStart=/usr/local/sbin/nebula-mount-guard
-TimeoutStartSec=15min
+# A run may wait for the NAS after a power cut (GUARD_WAIT, default 30 min)
+TimeoutStartSec=infinity
 Nice=5

@@ -47,6 +47,7 @@ SMB_PASSWORD=""                    # written to /home/$ADMIN_USER/.smbcredential
 SMB_DOMAIN=""
 SMB_VERSION="3.0"                  # SMB protocol: 3.1.1, 3.0, 2.1 ...
 SMB_EXTRA_OPTS=""                  # extra mount options, comma separated
+SMB_MOUNT_OPTS=""                  # replace nebula's defaults entirely (adopt keeps a server's own)
 SMB_CREDENTIALS_FILE=""            # blank = /home/$ADMIN_USER/.smbcredentials
 
 # When a share is offline nebula keeps its mountpoint locked (immutable, mode
@@ -54,6 +55,7 @@ SMB_CREDENTIALS_FILE=""            # blank = /home/$ADMIN_USER/.smbcredentials
 # re-checks every 5 minutes and remounts. With "yes", containers that use a
 # share are also stopped while it is down and started again when it is back.
 NAS_STOP_APPS_WHEN_DOWN="yes"
+GUARD_WAIT="30"                    # minutes a check keeps waiting (every 30 s) for an offline NAS
 
 # ---- Backups (restic) -------------------------------------------------------
 # Nightly: /etc/nebula, the app folders, each app's settings + database (apps

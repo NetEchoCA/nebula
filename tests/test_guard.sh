@@ -1,0 +1,102 @@
+#!/usr/bin/env bash
+# nebula-mount-guard against fake docker/mount/findmnt (tests/fixtures/guard-bin).
+# Covers everything media-stack-recover did, plus nebula's extras.
+set -uo pipefail
+cd "$(dirname "$0")/.." || exit 1
+ROOT=$PWD
+fail=0
+check() { if [[ $2 == "$3" ]]; then echo "ok   $1"; else echo "FAIL $1: got '$2' want '$3'"; fail=1; fi; }
+has()   { if grep -qE -- "$3" "$2" 2>/dev/null; then echo "ok   $1"; else echo "FAIL $1 (no /$3/ in $(basename "$2"))"; fail=1; fi; }
+hasnt() { if grep -qE -- "$3" "$2" 2>/dev/null; then echo "FAIL $1 (found /$3/)"; fail=1; else echo "ok   $1"; fi; }
+
+# A tiny TCP listener stands in for the NAS's SMB port
+PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
+python3 -c "import socket,time; s=socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(('127.0.0.1',$PORT)); s.listen(50)
+while True:
+    c,_=s.accept(); c.close()" &
+LISTENER=$!
+trap 'kill $LISTENER 2>/dev/null' EXIT
+
+setup() {   # fresh fake world
+  FAKE="$(mktemp -d)"; export FAKE
+  mkdir -p "$FAKE"/{c,proc,state,run,share}
+  echo "11 1 0:1 / / rw - ext4 /dev/vda1 rw" >"$FAKE/mountinfo.stale"
+  printf '11 1 0:1 / / rw - ext4 /dev/vda1 rw\n90 11 0:5 / /data rw - cifs //nas/media rw\n' >"$FAKE/mountinfo.good"
+  cat >"$FAKE/nebula.conf" <<EOF
+NAS_SHARES="media=$FAKE/share"
+NAS_HOST=127.0.0.1
+NOTIFY_URL=https://ntfy.example/test
+NAS_STOP_APPS_WHEN_DOWN=yes
+EOF
+  : >"$FAKE/mounted"
+}
+container() {   # container NAME STATUS PID ERROR NETMODE HEALTH VIEW
+  printf '%s|%s||%s|%s|%s|%s>/data;\n' "$2" "$3" "$4" "${5:-bridge}" "${6:-}" "$FAKE/share" >"$FAKE/c/$1"
+  if [[ $3 != 0 ]]; then mkdir -p "$FAKE/proc/$3"; cp "$FAKE/mountinfo.${7:-good}" "$FAKE/proc/$3/mountinfo"; fi
+}
+guard() {
+  PATH="$ROOT/tests/fixtures/guard-bin:$PATH" NEBULA_CONF="$FAKE/nebula.conf" NEBULA_STATE="$FAKE/state" \
+    NEBULA_GUARD_RUN="$FAKE/run" NEBULA_PROC="$FAKE/proc" NEBULA_NOTIFY="$ROOT/tests/fixtures/guard-bin/notify" \
+    GUARD_PORT="${PORTX:-$PORT}" GUARD_POLL_SECONDS=1 GUARD_SETTLE_SECONDS=0 GUARD_WAIT="${GW:-0}" \
+    bash bin/nebula-mount-guard -v >>"$FAKE/out" 2>&1
+}
+
+echo "-- share online: stale view, failed start, stopped on purpose, VPN order"
+setup; echo "$FAKE/share" >>"$FAKE/mounted"
+container sonarr running 101 "" bridge "" stale
+container radarr exited 0 "error mounting /data: no such file"
+container lidarr exited 0 ""
+container gluetun running 300 "" bridge healthy good
+container qbittorrent running 201 "" container:gluetun "" stale
+guard
+has "stale view detected"            "$FAKE/out" "sonarr: /data is 'ext4', not the share"
+has "stale container restarted"      "$FAKE/docker.log" "docker restart -t 30 sonarr"
+has "...and re-checked OK"           "$FAKE/out" "sonarr: share OK after restart"
+has "failed-to-start container started" "$FAKE/docker.log" "docker start radarr"
+hasnt "stopped-on-purpose left alone" "$FAKE/docker.log" "docker start lidarr"
+has "VPN child restarted"            "$FAKE/docker.log" "docker restart -t 30 qbittorrent"
+check "everything now running"       "$(cut -d'|' -f1 "$FAKE/c/sonarr" "$FAKE/c/radarr" | sort -u | tr '\n' ' ')" "running "
+
+echo "-- restart doesn't help: alert once"
+setup; echo "$FAKE/share" >>"$FAKE/mounted"; container sonarr running 101 "" bridge "" stale
+FIXED_VIEW=stale guard; FIXED_VIEW=stale guard
+has "still-wrong reported"           "$FAKE/out" "STILL not seeing the share"
+check "one alert, not one per run"   "$(grep -c "can't see" "$FAKE/sent")" "1"
+
+echo "-- share offline, NAS down: lock, stop apps, alert once"
+setup; container sonarr running 101 ""; container homepage running 102 ""
+printf 'running|102|false||bridge||%s>/data;\n' "$FAKE/share" >"$FAKE/c/homepage"
+PORTX=1 guard; rc1=$?; PORTX=1 guard
+has "empty folder under the share locked" "$FAKE/docker.log" "chattr \+i $FAKE/share"
+has "app stopped while offline"      "$FAKE/docker.log" "docker stop -t 30 sonarr"
+hasnt "nas-stop=false app kept running" "$FAKE/docker.log" "docker stop -t 30 homepage"
+check "one offline alert"            "$(grep -c 'NAS share offline' "$FAKE/sent")" "1"
+check "stopped list remembered"      "$(cat "$FAKE/state/guard-stopped")" "sonarr"
+check "exit code says it's down"     "$rc1" "1"
+
+echo "-- NAS comes back: waits for it, mounts, brings apps back, all-clear"
+touch "$FAKE/mount-ok"; guard
+has "mounted from fstab"             "$FAKE/out" "Mounted $FAKE/share"
+has "stopped app started again"      "$FAKE/docker.log" "docker start sonarr"
+has "all-clear sent"                 "$FAKE/sent" "back online"
+check "stopped list emptied"         "$(cat "$FAKE/state/guard-stopped")" ""
+
+echo "-- waits for a NAS that answers late (no time limit per media-stack-recover; GUARD_WAIT here)"
+setup; touch "$FAKE/mount-ok"; container sonarr running 101 ""
+LATE=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
+python3 -c "import socket,time; time.sleep(3); s=socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(('127.0.0.1',$LATE)); s.listen(50)
+while True:
+    c,_=s.accept(); c.close()" &
+LATE_PID=$!
+t0=$(date +%s); GW=1 PORTX=$LATE guard; t1=$(date +%s); kill $LATE_PID 2>/dev/null
+has "waited for the NAS to answer"   "$FAKE/out" "Waiting for the NAS at 127.0.0.1:$LATE"
+has "mounted once it answered"       "$FAKE/out" "Mounted $FAKE/share"
+check "it really waited (>= 3 s)"    "$(( t1 - t0 >= 3 ))" "1"
+
+echo "-- data hidden under an unmounted share: reported, never locked over"
+setup; echo stray >"$FAKE/share/leftover.mkv"; PORTX=1 guard
+has "hidden data reported"           "$FAKE/out" "data is hidden in the local folder under"
+hasnt "not locked over"              "$FAKE/docker.log" "chattr \+i"
+has "alert explains what to do"      "$FAKE/sent" "Data hidden under"
+
+exit $fail

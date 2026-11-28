@@ -1,0 +1,2 @@
+#!/usr/bin/env bash
+mp=${*: -1}; grep -vxF "$mp" "$FAKE/mounted" >"$FAKE/m.new"; mv "$FAKE/m.new" "$FAKE/mounted"

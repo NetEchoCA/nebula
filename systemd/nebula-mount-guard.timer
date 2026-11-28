@@ -1,9 +1,10 @@
 [Unit]
-Description=Check NAS mounts at boot and every 5 minutes
+Description=Check NAS shares 45 s after boot, then 5 minutes after each check finishes
 
 [Timer]
 OnBootSec=45s
-OnUnitActiveSec=5min
+# Measured from when the previous run finished, so runs never overlap
+OnUnitInactiveSec=5min
 AccuracySec=15s
 Unit=nebula-mount-guard.service
 
