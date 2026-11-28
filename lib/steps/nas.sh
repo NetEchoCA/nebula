@@ -8,11 +8,11 @@
 #     and once mounted the NAS's own permissions apply.
 #   * A parent folder that only holds nebula mountpoints (e.g. /mnt/nas) is made
 #     immutable too, so nothing can be created next to the mountpoints.
-#   * fstab uses nofail + a 30 s mount timeout so boot never hangs, and docker
-#     is ordered after the mounts so containers normally start on a live share.
-#   * nebula-mount-guard.timer runs 45 s after boot and every 5 minutes: it
-#     remounts dead/missing shares and restarts (or stops/starts) the containers
-#     that use them so they never sit on a stale or empty mount.
+#   * fstab uses nofail + a 30 s mount timeout so boot never hangs. Docker does
+#     not wait for the NAS, so apps that don't use it start immediately.
+#   * nebula-mount-guard runs whenever a share mounts, 45 s after boot and every
+#     5 minutes: it remounts dead/missing shares and restarts (or stops/starts)
+#     the containers that use them so they never sit on a stale or empty mount.
 
 FSTAB_BEGIN="# >>> nebula NAS mounts (managed by nebula – edit /etc/nebula/nebula.conf instead) >>>"
 FSTAB_END="# <<< nebula NAS mounts <<<"
@@ -119,21 +119,30 @@ _write_fstab() {
   ok "fstab updated ($(wc -l <<<"$mps") share(s)); backup in $NEBULA_STATE"
 }
 
-_docker_mount_dropin() {
-  local mp units=()
-  while IFS= read -r mp; do [[ -n $mp ]] && units+=("$(systemd-escape -p --suffix=mount "$mp")"); done < <(_mountpoints)
-  mkdir -p /etc/systemd/system/docker.service.d
+# Docker does NOT wait for the NAS: apps that don't use it start right away.
+# Instead each share's mount unit triggers the guard the moment it mounts, which
+# restarts any container that came up before the share and still sees the empty,
+# locked folder underneath.
+_mount_triggers() {
+  local mp unit units=()
+  rm -f /etc/systemd/system/docker.service.d/10-nebula-nas.conf   # older nebula versions
+  rmdir /etc/systemd/system/docker.service.d 2>/dev/null || true
+  rm -f /etc/systemd/system/*.mount.wants/nebula-mount-guard.service
+  while IFS= read -r mp; do
+    [[ -n $mp ]] || continue
+    unit="$(systemd-escape -p --suffix=mount "$mp")"
+    units+=("$unit")
+    mkdir -p "/etc/systemd/system/$unit.wants"
+    ln -sf /etc/systemd/system/nebula-mount-guard.service "/etc/systemd/system/$unit.wants/nebula-mount-guard.service"
+  done < <(_mountpoints)
+  find /etc/systemd/system -maxdepth 1 -name '*.mount.wants' -type d -empty -delete 2>/dev/null || true
+  mkdir -p /etc/systemd/system/nebula-mount-guard.service.d
   if ((${#units[@]})); then
-    cat >/etc/systemd/system/docker.service.d/10-nebula-nas.conf <<EOF
-# Managed by nebula: give the NAS mounts a chance (up to their 30 s timeout)
-# to come up before containers start. Wants= (not Requires=) so docker still
-# starts when the NAS is down; nebula-mount-guard fixes things up later.
-[Unit]
-Wants=network-online.target ${units[*]}
-After=network-online.target remote-fs.target ${units[*]}
-EOF
+    # Run after every share's mount attempt in the same boot transaction has finished.
+    printf '# Managed by nebula\n[Unit]\nAfter=%s\n' "${units[*]}" \
+      >/etc/systemd/system/nebula-mount-guard.service.d/10-nebula-mounts.conf
   else
-    rm -f /etc/systemd/system/docker.service.d/10-nebula-nas.conf
+    rm -f /etc/systemd/system/nebula-mount-guard.service.d/10-nebula-mounts.conf
   fi
 }
 
@@ -223,15 +232,15 @@ step_nas() {
     fi
   fi
 
-  # Guard + boot ordering
-  _docker_mount_dropin
+  # Guard: on every share mount, 45 s after boot, then every 5 minutes
   install -m 755 "$NEBULA_SRC/bin/nebula-mount-guard" /usr/local/sbin/nebula-mount-guard
   install -m 644 "$NEBULA_SRC/systemd/nebula-mount-guard.service" /etc/systemd/system/
   install -m 644 "$NEBULA_SRC/systemd/nebula-mount-guard.timer" /etc/systemd/system/
+  _mount_triggers
   systemctl daemon-reload
   if [[ -n ${NAS_SHARES:-} ]]; then
     systemctl enable --now nebula-mount-guard.timer >/dev/null 2>&1
-    ok "nebula-mount-guard.timer active (boot + every 5 minutes)"
+    ok "nebula-mount-guard active (on each share mount, after boot, every 5 minutes)"
   else
     systemctl disable --now nebula-mount-guard.timer >/dev/null 2>&1 || true
   fi

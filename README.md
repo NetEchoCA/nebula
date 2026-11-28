@@ -89,8 +89,8 @@ You only give the wizard the NAS address and login. It then:
 This stops apps from filling the local disk when the NAS is offline.
 
 1. **Locked mountpoints.** Every mountpoint, e.g. `/mnt/nas/media`, is an empty directory set to `chmod 000` and `chattr +i` (immutable) while nothing is mounted. Nothing can write into it, not even root inside a container. Mounting on top of it works normally. A parent that only holds mountpoints, such as `/mnt/nas`, is made immutable too.
-2. **Boot never hangs.** fstab entries use `nofail` and a 30 s mount timeout. Docker is ordered *after* the mount units (`Wants=`, not `Requires=`), so containers normally start on a live share, and Docker still starts when the NAS is down.
-3. **Guard timer.** `nebula-mount-guard.timer` runs 45 s after boot and every 5 minutes. It:
+2. **Boot never hangs, and Docker doesn't wait.** fstab entries use `nofail` and a 30 s mount timeout. Docker starts straight away whether or not the NAS is up, so apps that don't use it are never held back.
+3. **The guard.** `nebula-mount-guard` runs the moment each share mounts (at boot or later), 45 s after boot, and every 5 minutes. It:
    * remounts missing shares and lazy-unmounts hung ones first;
    * restarts containers using a share after it was remounted;
    * detects containers that see a *stale* view (they started before the share was mounted) by reading `/proc/<pid>/mountinfo`, and restarts them;
