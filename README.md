@@ -110,6 +110,19 @@ share so the *arr apps can hardlink instead of copy:
 
 Hardlinks over SMB depend on the NAS. If yours doesn't support them, the *arr apps fall back to copying.
 
+## UPS
+
+The wizard asks how the UPS is connected:
+
+* **Plugged into this server by USB.** NUT detects the UPS, runs locally and shuts the server down.
+* **Shared by a NAS.** Choose Synology, QNAP, TrueNAS or another NUT server. The wizard shows where to turn on
+  the NAS's network UPS server and fills in that brand's default UPS name and login. If the NAS reports a
+  different UPS name, nebula uses that one.
+
+The server shuts down cleanly when the battery is low, or after `UPS_SHUTDOWN_AFTER` minutes on battery.
+Every UPS event goes to ntfy: on battery (with charge and minutes left), power back, low battery, lost
+contact, replace battery, and shutting down.
+
 ## Alerts (ntfy)
 
 Set `NOTIFY_URL` to an [ntfy](https://ntfy.sh) topic (the wizard suggests a random one and sends a test)
@@ -165,4 +178,5 @@ the Cloudflare record, and pointing nebula at dockermgr-web.
 python3 -m unittest discover -s tests -v   # engine tests (YAML, compose, preseed, homepage)
 bash tests/lint.sh                          # bash -n + shellcheck (if installed)
 bash tests/test_wizard_nas.sh               # wizard NAS probe against a fake smbclient
+bash tests/test_ups.sh                      # UPS (NUT) config + alerts without NUT installed
 ```

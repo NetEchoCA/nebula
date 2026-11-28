@@ -55,6 +55,16 @@ SMB_CREDENTIALS_FILE=""            # blank = /home/$ADMIN_USER/.smbcredentials
 # share are also stopped while it is down and started again when it is back.
 NAS_STOP_APPS_WHEN_DOWN="yes"
 
+# ---- UPS (Network UPS Tools) ------------------------------------------------
+# Shut the server down cleanly before a UPS battery runs flat.
+UPS_MODE="none"                    # none | usb (plugged into this server) | nas (shared by a NAS)
+UPS_NAS_HOST=""                    # nas: the NAS sharing the UPS (blank = NAS_HOST)
+UPS_NAS_TYPE="synology"            # nas: synology | qnap | truenas | other
+UPS_NAME=""                        # blank = the NAS type's default (synology/truenas: ups, qnap: qnapups)
+UPS_USER=""                        # blank = the default (synology: monuser, qnap: admin, truenas: upsmon)
+UPS_PASSWORD=""                    # blank = the default (synology: secret, qnap: 123456); TrueNAS: yours
+UPS_SHUTDOWN_AFTER=""              # minutes on battery before shutting down; blank = at low battery
+
 # ---- Alerts (ntfy) ----------------------------------------------------------
 # Phone alerts for: NAS share offline/back, disk nearly full, an app crashing
 # or unhealthy, failed/missing backups, certificate expiry, failing disks

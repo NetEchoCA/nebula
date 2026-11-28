@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# nebula-ups-event – called by NUT's upssched for UPS events (runs as the nut user).
+set -uo pipefail
+ENV_FILE=${NEBULA_UPS_ENV:-/etc/nut/nebula.env}
+NOTIFY=${NEBULA_NOTIFY:-/usr/local/sbin/nebula-notify}
+# shellcheck disable=SC1090
+[[ -r $ENV_FILE ]] && source "$ENV_FILE"
+export NOTIFY_URL="${NOTIFY_URL:-}" NOTIFY_TOKEN="${NOTIFY_TOKEN:-}"
+notify() { "$NOTIFY" "$@" || true; }
+
+target=${UPS_TARGET:-ups@localhost}
+charge="$(upsc "$target" battery.charge 2>/dev/null || true)"
+runtime="$(upsc "$target" battery.runtime 2>/dev/null || true)"
+left=""
+[[ -n $charge ]] && left="battery ${charge}%"
+[[ $runtime =~ ^[0-9]+$ ]] && left+="${left:+, }about $((runtime / 60)) min left"
+plan="it shuts down cleanly when the battery runs low"
+[[ -n ${UPS_SHUTDOWN_AFTER:-} ]] && plan="it shuts down cleanly after ${UPS_SHUTDOWN_AFTER} min on battery"
+logger -t nebula-ups -- "event ${1:-?} (${left:-no battery data})" 2>/dev/null
+
+case ${1:-} in
+  onbatt)
+    notify -p high -t zap "On UPS battery" "Power is out (${left:-on battery}). The server keeps running; $plan." ;;
+  online)
+    notify -t electric_plug "Power is back" "Running on mains again${charge:+ (battery ${charge}%)}." ;;
+  lowbatt)
+    notify -p urgent -t rotating_light "UPS battery low" "${left:-Battery low} – shutting down now." ;;
+  shutdown-timer)
+    notify -p urgent -t rotating_light "Shutting down (UPS)" "On battery for ${UPS_SHUTDOWN_AFTER:-?} min (${left:-}) – shutting down cleanly."
+    upsmon -c fsd ;;
+  fsd|shutdown)
+    notify -p urgent -t rotating_light "Shutting down (UPS)" "Clean shutdown now. It starts again when power returns if the BIOS is set to power on after AC loss." ;;
+  commbad)
+    notify -p high -t warning "Lost contact with the UPS" "No UPS data for a minute – the server can't shut down safely until it's back." ;;
+  commok)
+    notify -t white_check_mark "UPS contact restored" "Talking to the UPS again${charge:+ (battery ${charge}%)}." ;;
+  nocomm)
+    notify -p high -t warning "UPS unreachable" "Still no contact with the UPS." ;;
+  replbatt)
+    notify -p high -t battery "Replace the UPS battery" "The UPS reports that its battery needs replacing." ;;
+esac
+exit 0

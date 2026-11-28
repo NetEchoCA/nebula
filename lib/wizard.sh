@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# shellcheck source=steps/ups.sh
+source "${NEBULA_SRC:-$(dirname "${BASH_SOURCE[0]}")/..}/lib/steps/ups.sh"
 # First-run wizard: asks the important questions and writes /etc/nebula/nebula.conf.
 
 ALL_APPS=(homepage npm sonarr radarr lidarr prowlarr bazarr qbittorrent sabnzbd plex tautulli jellyfin immich code-server)
@@ -23,6 +25,7 @@ WIZARD_VARS=(
   OPENVPN_USER OPENVPN_PASSWORD SERVER_COUNTRIES
   USENET_HOST USENET_PORT USENET_SSL USENET_USERNAME USENET_PASSWORD USENET_CONNECTIONS
   NZBGEEK_API_KEY PROWLARR_INDEXERS
+  UPS_MODE UPS_NAS_HOST UPS_NAS_TYPE UPS_NAME UPS_USER UPS_PASSWORD UPS_SHUTDOWN_AFTER
   NOTIFY_URL NOTIFY_TOKEN NPM_EMAIL NPM_PASSWORD DOCKERMGR_WEB_USER DOCKERMGR_WEB_PASSWORD SERVER_LABEL BASE_DOMAIN DOMAIN CLOUDFLARE_DNS_API_TOKEN DOCKERMGR_WEB DOCKERMGR_WEB_REPO DOCKERMGR_WEB_TOKEN
   TAILSCALE TS_AUTHKEY TS_ADVERTISE_ROUTES TS_API_KEY TS_SSH
 )
@@ -196,6 +199,42 @@ wizard_nas() {
     done
   fi
   ok "NAS: ${NAS_SHARES// /, }  (media in $MEDIA_ROOT)"
+}
+
+wizard_ups() {
+  tprintf '\n%s-- UPS (battery backup) --%s\n' "$C_BOLD" "$C_RESET"
+  tprintf '    1) no UPS\n    2) plugged into this server by USB\n    3) plugged into a NAS that shares it over the network\n'
+  local pick def=1
+  case ${UPS_MODE:-none} in usb) def=2 ;; nas) def=3 ;; esac
+  ask pick "UPS" "$def"
+  case $pick in 2|usb) UPS_MODE=usb ;; 3|nas) UPS_MODE=nas ;; *) UPS_MODE=none; return 0 ;; esac
+  if [[ $UPS_MODE == nas ]]; then
+    tprintf '    1) Synology   2) QNAP   3) TrueNAS   4) other NUT server\n'
+    local t tdef=1
+    case ${UPS_NAS_TYPE:-synology} in qnap) tdef=2 ;; truenas) tdef=3 ;; other) tdef=4 ;; esac
+    ask t "Which NAS has the UPS?" "$tdef"
+    case $t in 2) UPS_NAS_TYPE=qnap ;; 3) UPS_NAS_TYPE=truenas ;; 4) UPS_NAS_TYPE=other ;; *) UPS_NAS_TYPE=synology ;; esac
+    ask UPS_NAS_HOST "Its address" "${UPS_NAS_HOST:-${NAS_HOST:-}}"
+    local d_name d_user d_pass ip
+    read -r d_name d_user d_pass < <(ups_nas_defaults "$UPS_NAS_TYPE")
+    ip="${STATIC_ADDRESS%/*}"; [[ -n $ip ]] || ip="$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<NF;i++) if($i=="src"){print $(i+1); exit}}')"
+    ups_nas_help "$UPS_NAS_TYPE" "$ip" >/dev/tty 2>/dev/null || ups_nas_help "$UPS_NAS_TYPE" "$ip" >&2
+    ask UPS_NAME "UPS name on the NAS" "${UPS_NAME:-$d_name}"
+    ask UPS_USER "UPS monitor user" "${UPS_USER:-$d_user}"
+    if [[ $d_pass == - ]]; then
+      ask_secret UPS_PASSWORD "UPS monitor password (the one set on the NAS)"
+    else
+      [[ -n $UPS_PASSWORD ]] || UPS_PASSWORD=$d_pass
+      ask UPS_PASSWORD "UPS monitor password (${UPS_NAS_TYPE}'s default is $d_pass)" "$UPS_PASSWORD"
+    fi
+  else
+    info "The UPS is detected over USB during setup (keep it plugged in)."
+  fi
+  ask UPS_SHUTDOWN_AFTER "Shut down after how many minutes on battery? (blank = only when the battery is low)"
+  while [[ -n $UPS_SHUTDOWN_AFTER && ! $UPS_SHUTDOWN_AFTER =~ ^[0-9]+$ ]]; do
+    warn "A number of minutes, or blank."; UPS_SHUTDOWN_AFTER=""
+    ask UPS_SHUTDOWN_AFTER "Shut down after how many minutes on battery? (blank = at low battery)"
+  done
 }
 
 run_wizard() {
@@ -372,6 +411,8 @@ run_wizard() {
     fi
     ask_yn TS_SSH "Enable Tailscale SSH?"
   fi
+
+  wizard_ups
 
   printf '\n%s-- Alerts --%s\n' "$C_BOLD" "$C_RESET" >/dev/tty
   info "ntfy can push this server's alerts to your phone: NAS offline, disk filling up, an app crashing,"
