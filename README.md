@@ -54,7 +54,12 @@ To run it unattended, use `deploy.sh | sh -s -- --config https://…/my.conf` (a
 * **Plex.** Claimed during install (paste the token from plex.tv/claim when asked). Movies, TV and Music libraries are created.
 * **Jellyfin.** The startup wizard is completed for you, an admin user is created, libraries are added, and an API key is made for Homepage.
 * **Immich.** The admin account is created and an API key is made for Homepage. The database stays on the local disk.
-* **Nginx Proxy Manager.** An admin account is set. If `DOMAIN` is set, proxy hosts `<app>.DOMAIN` are created (`home.DOMAIN` for Homepage), plus a wildcard Let's Encrypt certificate through the Cloudflare DNS challenge if you give it a token.
+* **Nginx Proxy Manager.** An admin account is set. The wizard asks for the `*` in `home.*.netecho.ca` (e.g. `nova`) and a Cloudflare API token. With those, nebula sets up:
+  * the DNS record `*.nova.netecho.ca` in Cloudflare, pointing at the server's LAN IP (DNS only);
+  * a wildcard Let's Encrypt certificate for `*.nova.netecho.ca` through the Cloudflare DNS challenge;
+  * HTTPS proxy hosts for every app, e.g. `https://home.nova.netecho.ca` (Homepage) and `https://sonarr.nova.netecho.ca`.
+
+  Homepage links switch to these addresses automatically.
 * **Homepage.** Dark theme, one card per app with live widgets (queues, streams, stats), container status dots, CPU/RAM/disk widgets including the NAS shares, and a layout that collapses to one column on phones.
 
 ### Still manual (needs your accounts or taste)

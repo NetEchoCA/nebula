@@ -1116,6 +1116,51 @@ def proxy_targets() -> list[tuple[str, str, int]]:
     return out
 
 
+CF_API = "https://api.cloudflare.com/client/v4"
+
+
+def cloudflare_dns_record(domain: str, ip: str) -> bool:
+    """Create or update the *.<domain> A record (DNS only) so every <app>.<domain> resolves
+    to this server. The zone is the closest parent of <domain> that the token can see."""
+    api = env("CF_API_BASE", CF_API)
+    hdr = {"Authorization": f"Bearer {env('CLOUDFLARE_DNS_API_TOKEN')}"}
+    parts = domain.split(".")
+    zone = None
+    for i in range(len(parts) - 1):
+        name = ".".join(parts[i:])
+        st, body = http("GET", f"{api}/zones?name={urllib.parse.quote(name)}", headers=hdr)
+        if st == 200 and isinstance(body, dict) and body.get("result"):
+            zone = body["result"][0]
+            break
+        if st in (401, 403):
+            warn("cloudflare: the API token was rejected – it needs Zone → DNS → Edit for your zone")
+            return False
+    if not zone:
+        warn(f"cloudflare: no zone for {domain} is visible to the API token")
+        return False
+    record = f"*.{domain}"
+    q = urllib.parse.urlencode({"type": "A", "name": record})
+    st, body = http("GET", f"{api}/zones/{zone['id']}/dns_records?{q}", headers=hdr)
+    existing = (body or {}).get("result") or [] if isinstance(body, dict) else []
+    want = {"type": "A", "name": record, "content": ip, "ttl": 1, "proxied": False,
+            "comment": f"nebula: {env('HOST_NAME', 'server')}"}
+    if existing:
+        cur = existing[0]
+        if cur.get("content") == ip and not cur.get("proxied"):
+            return True
+        st, body = http("PATCH", f"{api}/zones/{zone['id']}/dns_records/{cur['id']}", headers=hdr, json_body=want)
+        verb = f"updated ({cur.get('content')} -> {ip})"
+    else:
+        st, body = http("POST", f"{api}/zones/{zone['id']}/dns_records", headers=hdr, json_body=want)
+        verb = f"created -> {ip}"
+    if st in (200, 201) and isinstance(body, dict) and body.get("success"):
+        ok(f"cloudflare: DNS record {record} {verb} (DNS only)")
+        return True
+    errs = body.get("errors") if isinstance(body, dict) else body
+    warn(f"cloudflare: could not write DNS record {record} ({st}): {str(errs)[:200]}")
+    return False
+
+
 def wire_npm() -> None:
     base = local_url("npm") + "/api"
     if not wait_for(base + "/", what="nginx proxy manager"):
@@ -1129,6 +1174,8 @@ def wire_npm() -> None:
         return
     hdr = {"Authorization": f"Bearer {token}"}
     cert_id = 0
+    if env("CLOUDFLARE_DNS_API_TOKEN") and truthy(env("CLOUDFLARE_CREATE_DNS", "yes")):
+        cloudflare_dns_record(domain, env("HOST_IP"))
     if env("CLOUDFLARE_DNS_API_TOKEN"):
         wildcard = f"*.{domain}"
         _, certs = http("GET", base + "/nginx/certificates", headers=hdr)

@@ -21,7 +21,7 @@ WIZARD_VARS=(
   OPENVPN_USER OPENVPN_PASSWORD SERVER_COUNTRIES
   USENET_HOST USENET_PORT USENET_SSL USENET_USERNAME USENET_PASSWORD USENET_CONNECTIONS
   NZBGEEK_API_KEY PROWLARR_INDEXERS
-  DOMAIN CLOUDFLARE_DNS_API_TOKEN DOCKERMGR_WEB DOCKERMGR_WEB_REPO DOCKERMGR_WEB_TOKEN
+  SERVER_LABEL BASE_DOMAIN DOMAIN CLOUDFLARE_DNS_API_TOKEN DOCKERMGR_WEB DOCKERMGR_WEB_REPO DOCKERMGR_WEB_TOKEN
   TAILSCALE TS_AUTHKEY TS_ADVERTISE_ROUTES TS_API_KEY TS_SSH
 )
 
@@ -53,7 +53,10 @@ run_wizard() {
     ask_secret pw "Password for $ADMIN_USER (blank = generate one)"
     [[ -n $pw ]] && ADMIN_PASSWORD_HASH="$(openssl passwd -6 -stdin <<<"$pw")"
   fi
-  ask SUDO_USERS "Your personal admin user(s), space separated"
+  ask SUDO_USERS "Any other admin logins to create, space separated (blank = none)"
+  local u others=()
+  for u in $SUDO_USERS; do [[ $u != "$ADMIN_USER" ]] && others+=("$u"); done
+  SUDO_USERS="${others[*]}"
   ask SSH_GITHUB_KEYS "Import SSH keys from GitHub user (blank = skip)"
 
   printf '\n%s-- NAS --%s\n' "$C_BOLD" "$C_RESET" >/dev/tty
@@ -126,8 +129,27 @@ run_wizard() {
   fi
 
   if app_enabled npm; then
-    ask DOMAIN "Domain for <app>.DOMAIN proxy hosts (blank = skip)"
-    [[ -n $DOMAIN ]] && ask_secret CLOUDFLARE_DNS_API_TOKEN "Cloudflare API token for a wildcard cert (blank = skip)"
+    printf '\n%s-- Web addresses (Nginx Proxy Manager + Let'"'"'s Encrypt) --%s\n' "$C_BOLD" "$C_RESET" >/dev/tty
+    info "Apps can get addresses like https://home.<name>.${BASE_DOMAIN:-netecho.ca} with a real certificate."
+    [[ -n ${SERVER_LABEL:-} ]] || SERVER_LABEL="$(hostname -s | tr '[:upper:]' '[:lower:]')"
+    ask SERVER_LABEL "Name for this server, the * in home.*.${BASE_DOMAIN:-netecho.ca} (blank = skip)"
+    SERVER_LABEL="${SERVER_LABEL,,}"
+    while [[ -n $SERVER_LABEL && ! $SERVER_LABEL =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$ ]]; do
+      warn "Use letters, digits and dashes only (e.g. nova, media-box)."
+      SERVER_LABEL=""
+      ask SERVER_LABEL "Name for this server (blank = skip)"
+    done
+    if [[ -n $SERVER_LABEL ]]; then
+      ask BASE_DOMAIN "Base domain (its DNS must be on Cloudflare)"
+      DOMAIN=""
+      info "Homepage: https://home.$SERVER_LABEL.$BASE_DOMAIN   Sonarr: https://sonarr.$SERVER_LABEL.$BASE_DOMAIN  ..."
+      printf '  Cloudflare token: dash.cloudflare.com/profile/api-tokens -> Create Token -> "Edit zone DNS",\n  zone %s. It issues the certificate and creates the *.%s.%s DNS record.\n' \
+        "$BASE_DOMAIN" "$SERVER_LABEL" "$BASE_DOMAIN" >/dev/tty
+      ask_secret CLOUDFLARE_DNS_API_TOKEN "Cloudflare API token (blank = plain http, no certificate)"
+      while [[ -n $CLOUDFLARE_DNS_API_TOKEN && -z $APP_EMAIL ]]; do
+        ask APP_EMAIL "Email for Let's Encrypt expiry notices (also the NPM login)"
+      done
+    fi
   fi
 
   printf '\n%s-- Tailscale --%s\n' "$C_BOLD" "$C_RESET" >/dev/tty
@@ -193,6 +215,9 @@ validate_config() {
   done
   [[ ${APP_PASSWORD:-} == *"'"* ]] && errs+=("APP_PASSWORD must not contain single quotes")
   if [[ -n ${NAS_SHARES:-} && -z ${NAS_HOST:-} ]]; then errs+=("NAS_SHARES is set but NAS_HOST is empty"); fi
+  if [[ -n ${CLOUDFLARE_DNS_API_TOKEN:-} && -n ${DOMAIN:-} && -z ${APP_EMAIL:-} ]] && app_enabled npm; then
+    errs+=("APP_EMAIL is required for the Let's Encrypt certificate (it's the expiry-notice contact)")
+  fi
   if is_yes "${QBIT_VPN:-no}" && [[ -z ${VPN_SERVICE_PROVIDER:-} ]]; then errs+=("QBIT_VPN=yes needs VPN_SERVICE_PROVIDER"); fi
   [[ -d /usr/share/zoneinfo/${TIMEZONE:-x} ]] || [[ -f /usr/share/zoneinfo/${TIMEZONE:-x} ]] || errs+=("Unknown TIMEZONE '${TIMEZONE:-}'")
   if ((${#errs[@]})); then

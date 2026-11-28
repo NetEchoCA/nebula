@@ -359,7 +359,69 @@ class FakeProwlarr(FakeArr):
         self._send(404, {})
 
 
+class FakeCloudflare(BaseHTTPRequestHandler):
+    state: dict = {}
+
+    def log_message(self, *a):
+        pass
+
+    def _send(self, code, body):
+        raw = json.dumps(body).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def _body(self):
+        return json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"null")
+
+    def do_GET(self):
+        from urllib.parse import urlparse, parse_qs
+        u = urlparse(self.path)
+        q = {k: v[0] for k, v in parse_qs(u.query).items()}
+        if u.path == "/zones":
+            res = [{"id": "z1", "name": "netecho.ca"}] if q.get("name") == "netecho.ca" else []
+            return self._send(200, {"success": True, "result": res})
+        if u.path == "/zones/z1/dns_records":
+            res = [r for r in self.state["records"] if r["name"] == q.get("name") and r["type"] == q.get("type")]
+            return self._send(200, {"success": True, "result": res})
+        self._send(404, {"success": False})
+
+    def do_POST(self):
+        rec = dict(self._body(), id=f"r{len(self.state['records'])}")
+        self.state["records"].append(rec)
+        self.state["calls"].append("POST")
+        self._send(200, {"success": True, "result": rec})
+
+    def do_PATCH(self):
+        rid = self.path.rsplit("/", 1)[1]
+        rec = next(r for r in self.state["records"] if r["id"] == rid)
+        rec.update(self._body())
+        self.state["calls"].append("PATCH")
+        self._send(200, {"success": True, "result": rec})
+
+
 class WireTests(EngineTest):
+    def test_cloudflare_record_create_noop_update(self):
+        srv = HTTPServer(("127.0.0.1", 0), FakeCloudflare)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            n = load_engine(self.tmp, CLOUDFLARE_DNS_API_TOKEN="cf", CF_API_BASE=f"http://127.0.0.1:{srv.server_address[1]}")
+            FakeCloudflare.state = {"records": [], "calls": []}
+            self.assertTrue(n.cloudflare_dns_record("nova.netecho.ca", "192.168.1.50"))
+            self.assertTrue(n.cloudflare_dns_record("nova.netecho.ca", "192.168.1.50"))   # unchanged: no write
+            self.assertTrue(n.cloudflare_dns_record("nova.netecho.ca", "192.168.1.60"))   # server moved
+            st = FakeCloudflare.state
+            self.assertEqual(st["calls"], ["POST", "PATCH"])
+            self.assertEqual(len(st["records"]), 1)
+            r = st["records"][0]
+            self.assertEqual((r["name"], r["type"], r["content"], r["proxied"]),
+                             ("*.nova.netecho.ca", "A", "192.168.1.60", False))
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
     def test_prowlarr_indexers(self):
         srv = HTTPServer(("127.0.0.1", 0), FakeProwlarr)
         threading.Thread(target=srv.serve_forever, daemon=True).start()

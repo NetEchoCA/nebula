@@ -23,7 +23,7 @@ ADMIN_USER=""                      # required, e.g. the name you want for this s
 ADMIN_PASSWORD_HASH=""             # optional: output of `openssl passwd -6`; blank = ask (or generate)
 
 # Your personal admin login(s). Created if missing, given sudo + docker.
-SUDO_USERS="netecho"
+SUDO_USERS=""                      # optional extra admin logins, space separated
 
 SSH_GITHUB_KEYS=""                 # optional GitHub username: its public keys are added to every user above
 SSH_DISABLE_PASSWORD="no"          # "yes" = key-only SSH (only applied once keys are installed)
@@ -108,10 +108,18 @@ PROWLARR_INDEXERS=""
 PLEX_CLAIM=""
 
 # ---- Reverse proxy (Nginx Proxy Manager) ------------------------------------
-# With DOMAIN set, nebula creates <app>.DOMAIN proxy hosts in NPM
-# (home.DOMAIN for Homepage). Point *.DOMAIN at this server first.
-DOMAIN=""
-CLOUDFLARE_DNS_API_TOKEN=""        # optional: wildcard Let's Encrypt cert via Cloudflare DNS challenge
+# Every app gets https://<app>.<SERVER_LABEL>.<BASE_DOMAIN>, e.g. with
+# SERVER_LABEL="nova": https://home.nova.netecho.ca (Homepage), https://sonarr.nova.netecho.ca ...
+# nebula creates the NPM proxy hosts, a wildcard Let's Encrypt certificate for
+# *.nova.netecho.ca (Cloudflare DNS challenge) and, with CLOUDFLARE_CREATE_DNS,
+# the *.nova.netecho.ca DNS record pointing at this server's LAN IP.
+BASE_DOMAIN="netecho.ca"           # a domain whose DNS is on Cloudflare
+SERVER_LABEL=""                    # the * in home.*.netecho.ca; blank = no proxy hosts
+DOMAIN=""                          # blank = SERVER_LABEL.BASE_DOMAIN; set to use any other domain
+# Cloudflare API token (https://dash.cloudflare.com/profile/api-tokens → Create Token →
+# "Edit zone DNS" template, Zone Resources: Include → Specific zone → netecho.ca).
+CLOUDFLARE_DNS_API_TOKEN=""
+CLOUDFLARE_CREATE_DNS="yes"        # create/update *.DOMAIN → this server's LAN IP (DNS only)
 NPM_CREATE_PROXY_HOSTS="yes"
 
 # ---- Tailscale ----------------------------------------------------------------
