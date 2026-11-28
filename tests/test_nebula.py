@@ -516,6 +516,27 @@ class FakePlex(BaseHTTPRequestHandler):
         self._send(404)
 
 
+class DnsTargetTests(EngineTest):
+    def test_rules(self):
+        cases = [
+            (dict(TAILSCALE="no"), "192.168.1.50"),
+            (dict(TAILSCALE="yes", TS_ADVERTISE_ROUTES="auto"), "192.168.1.50"),
+            (dict(TAILSCALE="yes", TS_ADVERTISE_ROUTES=""), "100.101.102.103"),
+            (dict(TAILSCALE="yes", TS_ADVERTISE_ROUTES="", CLOUDFLARE_DNS_TARGET="lan"), "192.168.1.50"),
+            (dict(TAILSCALE="no", CLOUDFLARE_DNS_TARGET="tailscale"), "100.101.102.103"),
+            (dict(CLOUDFLARE_DNS_TARGET="10.0.0.9"), "10.0.0.9"),
+        ]
+        for kw, want in cases:
+            n = load_engine(self.tmp, NEBULA_TAILSCALE_IP="100.101.102.103", **kw)
+            self.assertEqual(n.dns_target()[0], want, kw)
+
+    def test_tailscale_down_falls_back_to_lan(self):
+        n = load_engine(self.tmp, TAILSCALE="yes", TS_ADVERTISE_ROUTES="", NEBULA_TAILSCALE_IP="")
+        n.tailscale_ip = lambda: ""
+        self.assertEqual(n.dns_target()[0], "192.168.1.50")
+        self.assertTrue(n.WARNINGS)
+
+
 class WireTests(EngineTest):
     def test_plex_link_claim_prefs_libraries(self):
         srv = HTTPServer(("127.0.0.1", 0), FakePlex)

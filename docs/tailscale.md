@@ -17,6 +17,20 @@ leave it off for test servers there. They still get LAN IPs over Tailscale throu
 server that sits on a LAN nothing else advertises. Setting it back to blank and re-running
 `nebula deploy --only tailscale` withdraws the route.
 
+## Web addresses (`*.<name>.netecho.ca`) and Tailscale
+
+When nebula creates the Cloudflare record for `home.<name>.netecho.ca` and the other app addresses, the
+record's address follows these settings:
+
+| Setup on this server | Record points at | Who can open the addresses |
+|---|---|---|
+| Tailscale **with** subnet routing (`TS_ADVERTISE_ROUTES`) | LAN IP | LAN devices, plus tailnet devices through this server's route |
+| Tailscale **without** subnet routing | Tailscale IP (100.x) | Devices on your tailnet only. A LAN device without Tailscale can't open them. |
+| No Tailscale | LAN IP | LAN devices |
+
+To override this, set `CLOUDFLARE_DNS_TARGET=lan`, `tailscale`, or a fixed IP. Re-running
+`nebula deploy` updates the record if the result changes.
+
 ## 1. Get the route approved
 
 Tailscale ignores an advertised route until it's approved. Pick one way:

@@ -61,7 +61,7 @@ To run it unattended, use `deploy.sh | sh -s -- --config https://…/my.conf` (a
 * **Jellyfin.** The startup wizard is completed for you, an admin user is created, libraries are added, and an API key is made for Homepage.
 * **Immich.** The admin account is created and an API key is made for Homepage. The database stays on the local disk.
 * **Nginx Proxy Manager.** An admin account is set. The wizard asks for the `*` in `home.*.netecho.ca` (e.g. `nova`) and a Cloudflare API token. With those, nebula sets up:
-  * the DNS record `*.nova.netecho.ca` in Cloudflare, pointing at the server's LAN IP (DNS only);
+  * the DNS record `*.nova.netecho.ca` in Cloudflare, pointing at the server's LAN IP, or at its Tailscale IP when Tailscale is on without subnet routing (DNS only; see [docs/tailscale.md](docs/tailscale.md));
   * a wildcard Let's Encrypt certificate for `*.nova.netecho.ca` through the Cloudflare DNS challenge;
   * HTTPS proxy hosts for every app, e.g. `https://home.nova.netecho.ca` (Homepage) and `https://sonarr.nova.netecho.ca`.
 

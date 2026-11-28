@@ -1319,6 +1319,38 @@ def proxy_targets() -> list[tuple[str, str, int]]:
 CF_API = "https://api.cloudflare.com/client/v4"
 
 
+def tailscale_ip() -> str:
+    if env("NEBULA_TAILSCALE_IP"):          # tests
+        return env("NEBULA_TAILSCALE_IP")
+    if not shutil.which("tailscale"):
+        return ""
+    r = subprocess.run(["tailscale", "ip", "-4"], capture_output=True, text=True)
+    return r.stdout.split()[0] if r.returncode == 0 and r.stdout.split() else ""
+
+
+def dns_target() -> tuple[str, str]:
+    """(ip, why) for the *.DOMAIN record.
+
+    auto: Tailscale on and this server advertises the LAN -> LAN IP (reachable at home and,
+    through the subnet route, from the tailnet); Tailscale on without subnet routing ->
+    the Tailscale IP; no Tailscale -> LAN IP. CLOUDFLARE_DNS_TARGET=lan|tailscale|<ip> overrides."""
+    lan = env("HOST_IP")
+    mode = env("CLOUDFLARE_DNS_TARGET", "auto").strip().lower()
+    if mode not in ("auto", "lan", "tailscale"):
+        return mode, "set by CLOUDFLARE_DNS_TARGET"
+    if mode == "lan":
+        return lan, "LAN IP (CLOUDFLARE_DNS_TARGET=lan)"
+    ts_wanted = mode == "tailscale" or (truthy(env("TAILSCALE", "no")) and not env("TS_ADVERTISE_ROUTES"))
+    if not ts_wanted:
+        why = "LAN IP – this server advertises the LAN over Tailscale" if truthy(env("TAILSCALE", "no")) else "LAN IP"
+        return lan, why
+    ts = tailscale_ip()
+    if ts:
+        return ts, "Tailscale IP – reachable from devices on your tailnet"
+    warn("cloudflare: wanted the Tailscale IP but Tailscale isn't connected – using the LAN IP for now (re-run after `tailscale up`)")
+    return lan, "LAN IP (Tailscale not connected)"
+
+
 def cloudflare_dns_record(domain: str, ip: str) -> bool:
     """Create or update the *.<domain> A record (DNS only) so every <app>.<domain> resolves
     to this server. The zone is the closest parent of <domain> that the token can see."""
@@ -1375,7 +1407,9 @@ def wire_npm() -> None:
     hdr = {"Authorization": f"Bearer {token}"}
     cert_id = 0
     if env("CLOUDFLARE_DNS_API_TOKEN") and truthy(env("CLOUDFLARE_CREATE_DNS", "yes")):
-        cloudflare_dns_record(domain, env("HOST_IP"))
+        ip, why = dns_target()
+        info(f"cloudflare: *.{domain} -> {ip} ({why})")
+        cloudflare_dns_record(domain, ip)
     if env("CLOUDFLARE_DNS_API_TOKEN"):
         wildcard = f"*.{domain}"
         _, certs = http("GET", base + "/nginx/certificates", headers=hdr)
