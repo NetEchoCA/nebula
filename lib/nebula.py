@@ -1644,6 +1644,8 @@ WIRERS = {"npm": wire_npm, "qbittorrent": wire_qbit, "sabnzbd": wire_sab, "plex"
 
 
 def dockermgr_on() -> bool:
+    if truthy(env("ADOPTED", "no")):
+        return Path("/etc/dockermgr-web/config.json").exists() or truthy(env("DOCKERMGR_WEB", "no"))
     return truthy(env("DOCKERMGR_WEB", "yes")) and bool(env("DOCKERMGR_WEB_REPO"))
 
 
@@ -2010,7 +2012,58 @@ def _cert_days(host: str, sni: str) -> int | None:
         return None
 
 
+def _arr_from_config_xml(folder: Path) -> tuple[str, str] | None:
+    """(base url, api key) for an *arr app from its own config.xml (adopted servers)."""
+    for cfg in (folder / "config" / "config.xml", folder / "config.xml"):
+        if cfg.exists():
+            try:
+                root = ET.parse(cfg).getroot()
+            except ET.ParseError:
+                return None
+            key, port = root.findtext("ApiKey"), root.findtext("Port")
+            if key and port:
+                return f"http://127.0.0.1:{port}{(root.findtext('UrlBase') or '').rstrip('/')}", key
+    return None
+
+
+def doctor_adopted_apps(d: Doctor) -> None:
+    """Adopted server: every app folder's containers, plus the *arr apps' own health."""
+    d.section = "Apps"
+    root = paths()["stack"]
+    folders = sorted(p for p in root.iterdir() if p.is_dir() and any(
+        (p / f).exists() for f in ("compose.yml", "compose.yaml", "docker-compose.yml", "docker-compose.yaml")))
+    for folder in folders:
+        rc, out = _run("docker", "ps", "-a", "--filter", f"label=com.docker.compose.project.working_dir={folder}",
+                       "--format", "{{.Names}}|{{.State}}|{{.Status}}")
+        rows = [r.split("|") for r in out.splitlines() if r.count("|") == 2]
+        if not rows:
+            d.warn(f"{folder.name}: no containers (never started?) – start it in dockermgr-web")
+            continue
+        for name, state, status in rows:
+            if state != "running":
+                d.bad(f"{name}: {status} – start it in dockermgr-web or: sudo nebula up {folder.name}")
+            elif "unhealthy" in status:
+                d.bad(f"{name}: running but unhealthy")
+            else:
+                d.ok(f"{name}: running")
+        arr = _arr_from_config_xml(folder)
+        if arr:
+            base, key = arr
+            for ver in ("v3", "v1"):
+                st, health = http("GET", f"{base}/api/{ver}/health", headers={"X-Api-Key": key}, timeout=15)
+                if st == 200:
+                    for h in health or []:
+                        if h.get("type") in ("warning", "error"):
+                            (d.bad if h.get("type") == "error" else d.warn)(f"{folder.name}: {h.get('message', '').strip()}")
+                    break
+    if dockermgr_on():
+        st, _ = http("GET", f"http://127.0.0.1:{env('DOCKERMGR_WEB_PORT', '5050')}/login", timeout=8)
+        (d.ok if st == 200 else d.bad)("Docker Manager (dockermgr-web): " + ("page answers" if st == 200 else "no answer – systemctl status dockermgr-web"))
+
+
 def doctor_apps(d: Doctor) -> None:
+    if truthy(env("ADOPTED", "no")):
+        return doctor_adopted_apps(d)
     d.section = "Apps"
     for app in enabled():
         c = CATALOG[app]

@@ -2,7 +2,10 @@
 # Nebula installer: fresh Debian -> users, NAS mounts + guard, docker, apps, wiring.
 #
 #   install.sh [--config FILE|URL] [--reconfigure] [--non-interactive]
-#              [--only step,step] [--skip step,step]
+#              [--only step,step] [--skip step,step] [--adopt]
+#
+#   --adopt   bring an existing (non-nebula) Docker server up to date: guard, backups,
+#             alerts, UPS, cleanup, doctor – its apps, users, Docker and network stay as they are
 #
 # Steps (in order): base network users tailscale nas ups docker stack dockermgr backup
 set -Eeuo pipefail
@@ -13,9 +16,12 @@ export NEBULA_SRC
 source "$NEBULA_SRC/lib/common.sh"
 # shellcheck source=lib/wizard.sh
 source "$NEBULA_SRC/lib/wizard.sh"
+# shellcheck source=lib/adopt.sh
+source "$NEBULA_SRC/lib/adopt.sh"
 
 ALL_STEPS=(base network users tailscale nas ups docker stack dockermgr backup)
-ONLY="" SKIP="" CONFIG_SRC="" RECONFIGURE=0
+ADOPT_STEPS=(base nas ups dockermgr backup)
+ONLY="" SKIP="" CONFIG_SRC="" RECONFIGURE=0 ADOPT=0
 
 usage() { sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
 
@@ -23,6 +29,7 @@ while [[ $# -gt 0 ]]; do
   case $1 in
     --config) CONFIG_SRC=${2:?--config needs a file or URL}; shift 2 ;;
     --reconfigure) RECONFIGURE=1; shift ;;
+    --adopt) ADOPT=1; shift ;;
     --non-interactive|-y) NONINTERACTIVE=1; shift ;;
     --only) ONLY=${2:?}; shift 2 ;;
     --skip) SKIP=${2:?}; shift 2 ;;
@@ -59,12 +66,14 @@ if [[ -n $CONFIG_SRC ]]; then
   mv "$NEBULA_CONF.new" "$NEBULA_CONF"
   chmod 600 "$NEBULA_CONF"
   ok "Using config from $CONFIG_SRC"
-elif [[ ! -f $NEBULA_CONF || $RECONFIGURE == 1 ]]; then
+elif [[ ! -f $NEBULA_CONF || $RECONFIGURE == 1 || ($ADOPT == 1 && ! -f $NEBULA_CONF) ]]; then
   have_tty || die "No $NEBULA_CONF and no terminal for the wizard. Use --config FILE|URL."
-  run_wizard
+  if ((ADOPT)); then wizard_adopt; else run_wizard; fi
 fi
 load_config
 validate_config
+# An adopted server only gets the steps that don't touch its apps, Docker or network
+if is_yes "${ADOPTED:-no}"; then ALL_STEPS=("${ADOPT_STEPS[@]}"); fi
 
 want_step() {
   local s=$1
@@ -84,7 +93,11 @@ for s in "${ALL_STEPS[@]}"; do
 done
 
 # ---- summary ---------------------------------------------------------------
-if want_step stack; then
+if is_yes "${ADOPTED:-no}"; then
+  step "Done"
+  info "Checking everything (nebula doctor)..."
+  nebula_py doctor || warn "nebula doctor found problems (marked ✗ above) – fix them, then run: sudo nebula doctor"
+elif want_step stack; then
   step "Done"
   nebula_py summary || true
   info "Checking everything (nebula doctor)..."

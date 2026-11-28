@@ -30,7 +30,9 @@ STATE=$NEBULA_STATE
 STAGING=$STATE/backup-staging
 NOTIFY=${NEBULA_NOTIFY:-/usr/local/sbin/nebula-notify}
 SSH_KEY=/root/.ssh/nebula-backup
-NO_STOP=" homepage code-server "          # safe to back up while running
+NO_STOP=" homepage code-server vscode "   # safe to back up while running
+ADOPTED_LAYOUT=0                          # adopted server: each app's data lives in its own folder
+[[ ${ADOPTED:-no} =~ ^(1|y|yes|true|on)$ ]] && ADOPTED_LAYOUT=1
 
 log()  { logger -t nebula-backup -- "$*" 2>/dev/null; printf '%s %s\n' "$(date '+%H:%M:%S')" "$*"; }
 
@@ -101,6 +103,7 @@ EOF
 }
 
 app_dirs() {   # appdata folders that belong to an app folder
+  if ((ADOPTED_LAYOUT)); then printf '%s\n' "$STACK_DIR/$1"; return; fi
   case $1 in
     qbittorrent) printf '%s\n' "$APPDATA/qbittorrent" "$APPDATA/gluetun" ;;
     immich)      ;;                          # database goes in as a dump; photos are on the NAS
@@ -148,9 +151,11 @@ cmd_run() {
   fi
 
   # 1. system: config, secrets, app folders (compose files, your own apps), the Immich dump
+  # (adopted servers: the app folders go in per app below, with their data)
   # shellcheck disable=SC2153  # NEBULA_ETC comes from lib/common.sh
-  if restic backup --host "$NAME" --tag nebula --tag system --exclude-file "$excl" --quiet \
-       "$NEBULA_ETC" "$STACK_DIR" "$STAGING"; then
+  local -a sys_paths=("$NEBULA_ETC" "$STAGING")
+  ((ADOPTED_LAYOUT)) || sys_paths+=("$STACK_DIR")
+  if restic backup --host "$NAME" --tag nebula --tag system --exclude-file "$excl" --quiet "${sys_paths[@]}"; then
     log "System settings backed up"
   else
     log "System backup failed"; errors=$((errors + 1))
@@ -221,6 +226,25 @@ cmd_run() {
   touch "$STATE/backup-last-success"
   ok_alert backup-failed "Backups working again" "Backed up in ${secs}s; $(numfmt --to=iec "$bytes") used on the NAS."
   log "Backup done in ${secs}s – $(numfmt --to=iec "$bytes") used in $REPO"
+  retire_old_backup
+}
+
+# An adopted server's previous backup job stays on until restic has
+# OLD_BACKUP_RETIRE_AFTER (3) good nights, then it's switched off (its data is kept).
+retire_old_backup() {
+  [[ -n ${OLD_BACKUP_TIMER:-} ]] || return 0
+  systemctl is-enabled --quiet "$OLD_BACKUP_TIMER" 2>/dev/null || return 0
+  local f=$STATE/backup-good-nights n
+  n=$(( $(cat "$f" 2>/dev/null || echo 0) + 1 ))
+  [[ $(stat -c %Y "$f" 2>/dev/null || echo 0) -gt $(( $(date +%s) - 72000 )) ]] && n=$(cat "$f")   # once per night
+  echo "$n" >"$f"
+  if ((n >= ${OLD_BACKUP_RETIRE_AFTER:-3})); then
+    systemctl disable --now "$OLD_BACKUP_TIMER" >/dev/null 2>&1
+    log "Old backup job $OLD_BACKUP_TIMER switched off after $n good restic backups"
+    "$NOTIFY" -t white_check_mark "Old backup job retired" "restic has made $n good nightly backups, so $OLD_BACKUP_TIMER is now off. Its last copy is still on the NAS; delete it when you're happy." || true
+  else
+    log "Old backup job $OLD_BACKUP_TIMER stays on until restic has ${OLD_BACKUP_RETIRE_AFTER:-3} good nights ($n so far)"
+  fi
 }
 
 cmd_status() {

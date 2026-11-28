@@ -64,6 +64,22 @@ _lockable_parents() {
   return 0
 }
 
+# A share that was mounted on demand (x-systemd.automount, e.g. on an adopted server):
+# stop the automount so the share is mounted normally from nebula's fstab block. The
+# guard then restarts the containers that were using it.
+_drop_automount() {
+  local mp unit
+  while IFS= read -r mp; do
+    [[ -n $mp ]] || continue
+    findmnt -rn -o FSTYPE "$mp" 2>/dev/null | grep -qx autofs || continue
+    unit="$(systemd-escape -p --suffix=automount "$mp")"
+    info "$mp was mounted on demand – switching it to a normal mount"
+    systemctl stop "$unit" 2>/dev/null || true
+    if findmnt -rn -o FSTYPE "$mp" 2>/dev/null | grep -q .; then umount -l "$mp" 2>/dev/null || true; fi
+  done < <(_mountpoints)
+  systemctl daemon-reload
+}
+
 _write_credentials() {
   if [[ -n ${SMB_USERNAME:-} ]]; then
     local dir; dir="$(dirname "$SMB_CREDENTIALS_FILE")"
@@ -203,6 +219,7 @@ step_nas() {
       fi
     done < <(_mountpoints)
     _write_fstab
+    _drop_automount
 
     while IFS= read -r mp; do
       [[ -n $mp ]] || continue
@@ -225,8 +242,11 @@ step_nas() {
     if chattr +i "$parent" 2>/dev/null; then info "Locked $parent (only holds NAS mountpoints)"; fi
   done < <(_lockable_parents)
 
-  # Folder layout (TRaSH-style: downloads and library on one share for hardlinks)
-  if _path_is_live "$MEDIA_ROOT"; then
+  # Folder layout (TRaSH-style: downloads and library on one share for hardlinks).
+  # An adopted server keeps its own folders.
+  if is_yes "${ADOPTED:-no}"; then
+    :
+  elif _path_is_live "$MEDIA_ROOT"; then
     [[ -d $MEDIA_ROOT ]] || mkdir -p "$MEDIA_ROOT"
     nas_create_layout "$MEDIA_ROOT" \
       "$DL_TORRENTS" "$DL_TORRENTS/tv" "$DL_TORRENTS/movies" "$DL_TORRENTS/music" \
@@ -237,7 +257,7 @@ step_nas() {
   else
     warn "MEDIA_ROOT $MEDIA_ROOT is offline – folders will be created on the next 'nebula deploy'"
   fi
-  if app_enabled immich; then
+  if app_enabled immich && ! is_yes "${ADOPTED:-no}"; then
     if _path_is_live "$PHOTOS_ROOT"; then
       mkdir -p "$PHOTOS_ROOT" && chown "$PUID:$PGID" "$PHOTOS_ROOT" 2>/dev/null || true
     else
@@ -253,6 +273,12 @@ step_nas() {
   systemctl daemon-reload
   if [[ -n ${NAS_SHARES:-} ]]; then
     systemctl enable --now nebula-mount-guard.timer >/dev/null 2>&1
+    # An older watchdog doing the same job (media-stack-recover) is switched off now that the
+    # guard covers it; its files are kept in $NEBULA_STATE/replaced
+    if [[ -n ${OLD_WATCHDOG:-} ]] && declare -F adopt_retire_unit >/dev/null; then
+      adopt_retire_unit "$OLD_WATCHDOG"
+      ok "$OLD_WATCHDOG switched off – nebula-mount-guard does its job (copy kept in $NEBULA_STATE/replaced)"
+    fi
     # first run now: locks the folders under mounted shares and checks every container
     systemctl start --no-block nebula-mount-guard.service
     ok "nebula-mount-guard active (on each share mount, after boot, every 5 minutes)"

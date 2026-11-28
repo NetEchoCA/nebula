@@ -7,7 +7,11 @@ step_base() {
   export DEBIAN_FRONTEND=noninteractive
   info "Updating packages (this can take a minute on a fresh install)..."
   apt-get update -qq
-  apt-get -y -qq -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold upgrade >/dev/null
+  if is_yes "${ADOPTED:-no}"; then
+    info "Adopted server: no system upgrade (its own updates stay in charge); only installing what nebula needs"
+  else
+    apt-get -y -qq -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold upgrade >/dev/null
+  fi
 
   local pkgs=(sudo curl wget ca-certificates gnupg git jq openssl rsync nano less htop whiptail python3-venv
               python3 python3-yaml cifs-utils e2fsprogs util-linux iproute2 psmisc smartmontools)
@@ -17,7 +21,7 @@ step_base() {
   apt_install "${pkgs[@]}"
   ok "Packages installed"
 
-  if [[ -n ${SERVER_HOSTNAME:-} && $SERVER_HOSTNAME != "$(hostname -s)" ]]; then
+  if ! is_yes "${ADOPTED:-no}" && [[ -n ${SERVER_HOSTNAME:-} && $SERVER_HOSTNAME != "$(hostname -s)" ]]; then
     hostnamectl set-hostname "$SERVER_HOSTNAME"
     if grep -q '^127\.0\.1\.1' /etc/hosts; then
       sed -i "s/^127\.0\.1\.1.*/127.0.1.1\t$SERVER_HOSTNAME/" /etc/hosts
@@ -27,7 +31,7 @@ step_base() {
     ok "Hostname set to $SERVER_HOSTNAME"
   fi
 
-  if [[ -n ${TIMEZONE:-} ]] && [[ "$(timedatectl show -p Timezone --value 2>/dev/null)" != "$TIMEZONE" ]]; then
+  if ! is_yes "${ADOPTED:-no}" && [[ -n ${TIMEZONE:-} ]] && [[ "$(timedatectl show -p Timezone --value 2>/dev/null)" != "$TIMEZONE" ]]; then
     timedatectl set-timezone "$TIMEZONE"
     ok "Timezone set to $TIMEZONE"
   fi

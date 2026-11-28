@@ -117,7 +117,7 @@ derive_config() {
   set +a
 }
 
-app_enabled() { [[ " $APPS " == *" $1 "* ]]; }
+app_enabled() { [[ " ${APPS:-} " == *" $1 "* ]]; }
 
 # Iterate NAS shares: prints "remote<TAB>mountpoint" lines
 nas_shares() {
@@ -145,8 +145,22 @@ nebula_py() {
 
 # ---- compose: one project per app folder in DOCKER_ROOT (dockermgr-web layout) ----
 nebula_apps() {
+  if [[ ${ADOPTED:-no} =~ ^(1|y|yes|true|on)$ ]]; then
+    # every folder with a compose file, like dockermgr-web sees them
+    local d
+    for d in "$STACK_DIR"/*/; do [[ -n "$(nebula_compose_file "${d%/}")" ]] && basename "$d"; done
+    return 0
+  fi
   [[ -r $STACK_DIR/enabled-apps ]] || die "Apps not rendered yet; run: nebula deploy"
   grep -v '^$' "$STACK_DIR/enabled-apps"
+}
+
+nebula_compose_file() {   # the compose file in an app folder (the names dockermgr-web accepts)
+  local f
+  for f in compose.yml compose.yaml docker-compose.yml docker-compose.yaml; do
+    [[ -f $1/$f ]] && { printf '%s' "$1/$f"; return 0; }
+  done
+  return 0
 }
 
 # The app folder that holds a service/container name (e.g. gluetun -> qbittorrent).
@@ -166,7 +180,7 @@ nebula_app_for() {
 nebula_compose_app() {
   local app=$1; shift
   env -i PATH="$PATH" HOME="${HOME:-/root}" ${PLEX_CLAIM:+PLEX_CLAIM="$PLEX_CLAIM"} \
-    docker compose --project-directory "$STACK_DIR/$app" -f "$STACK_DIR/$app/compose.yml" "$@"
+    docker compose --project-directory "$STACK_DIR/$app" -f "$(nebula_compose_file "$STACK_DIR/$app")" "$@"
 }
 
 # nebula_compose ARGS... – the same compose command for every enabled app

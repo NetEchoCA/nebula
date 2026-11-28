@@ -773,6 +773,25 @@ class DoctorTests(EngineTest):
             srv.shutdown()
             srv.server_close()
 
+    def test_adopted_server_reads_arr_config_xml(self):
+        n = load_engine(self.tmp, ADOPTED="yes")
+        f = self.tmp / "docker" / "sonarr" / "config"
+        f.mkdir(parents=True)
+        (f / "config.xml").write_text("<Config><Port>8989</Port><UrlBase>/tv</UrlBase><ApiKey>abc</ApiKey></Config>")
+        self.assertEqual(n._arr_from_config_xml(self.tmp / "docker" / "sonarr"), ("http://127.0.0.1:8989/tv", "abc"))
+        self.assertIsNone(n._arr_from_config_xml(self.tmp / "docker" / "plex"))
+
+    def test_adopted_doctor_without_docker_does_not_crash(self):
+        stack = self.tmp / "adopted"
+        (stack / "sonarr").mkdir(parents=True)
+        (stack / "sonarr" / "compose.yml").write_text("services: {}\n")
+        n = load_engine(self.tmp, ADOPTED="yes", STACK_DIR=str(stack), NAS_SHARES="", NEBULA_STATE=str(self.tmp / "s"))
+        import io, contextlib
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            n.cmd_doctor()
+        self.assertIn("sonarr: no containers", buf.getvalue())
+
     def test_full_run_without_docker_does_not_crash(self):
         n = load_engine(self.tmp, APPS="sonarr homepage", NAS_SHARES="", BACKUP="yes", NOTIFY_URL="",
                         NEBULA_STATE=str(self.tmp / "state"))

@@ -22,6 +22,36 @@ After that, every run is non-interactive and safe to repeat:
 nebula deploy
 ```
 
+## Existing servers: `--adopt`
+
+For a Docker server that nebula didn't build:
+
+```bash
+wget -qO- https://nebula.netecho.ca/deploy.sh | sudo sh -s -- --adopt
+```
+
+**Detected and kept as is:** the apps folder and its owner (from dockermgr-web's settings, otherwise from
+the running Compose projects), the apps themselves, users, Docker, Tailscale and network settings.
+`--adopt` also skips the system upgrade.
+
+**Taken over:**
+* **NAS mounts.** nebula moves each fstab line into its own block, keeping the share's mount options and
+  login file. It adds `nofail` and a timeout, and turns an on-demand (automount) share into a normal mount.
+* **`media-stack-recover`** is switched off once nebula's guard is running. The guard does everything it
+  did, and a copy of the old files is kept in `/var/lib/nebula/replaced`.
+* **An old backup timer** (e.g. `docker-backup.timer`) keeps running until restic has 3 good nights, then
+  it's switched off. You get an alert when that happens, and its last copy stays on the NAS.
+
+**Added:**
+* restic backups of each app folder, pausing one app at a time rather than the whole stack, plus the
+  offsite copy
+* ntfy alerts and the 15-minute monitor
+* UPS support, log caps and the weekly cleanup
+* `nebula doctor`, which checks every app folder's containers and the *arr apps' own health warnings
+
+dockermgr-web is upgraded when its version changes. Re-running with `--adopt --reconfigure` asks the
+questions again.
+
 ## What it does
 
 | Step | What happens |
