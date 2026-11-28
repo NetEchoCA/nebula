@@ -87,6 +87,8 @@ done
 if want_step stack; then
   step "Done"
   nebula_py summary || true
+  info "Checking everything (nebula doctor)..."
+  nebula_py doctor || warn "nebula doctor found problems (marked ✗ above) – fix them, then run: sudo nebula doctor"
 fi
 if ((${#NEBULA_WARNINGS[@]})); then
   printf '\n%sThings that need a look:%s\n' "$C_YELLOW" "$C_RESET"

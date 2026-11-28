@@ -301,6 +301,8 @@ class FakeArr(BaseHTTPRequestHandler):
         s = self.state
         if p == "/api/v3/system/status":
             return self._send(200, {"version": "4.0"})
+        if p == "/api/v3/health":
+            return self._send(200, s.get("health", []))
         if p == "/api/v3/config/host":
             return self._send(200, s["host"])
         if p == "/api/v3/rootfolder":
@@ -750,6 +752,40 @@ class FakeQbit(BaseHTTPRequestHandler):
             self.state["prefs"] = json.loads(f["json"])
             return self._send(200)
         self._send(404)
+
+
+class DoctorTests(EngineTest):
+    def test_arr_health_issues_reported(self):
+        srv = HTTPServer(("127.0.0.1", 0), FakeArr)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            n = load_engine(self.tmp, APPS="sonarr")
+            n.cmd_secrets()
+            FakeArr.state = {"key": n.S.get("SONARR_API_KEY"), "roots": [], "clients": [], "host": {},
+                             "health": [{"type": "warning", "message": "Download client qBittorrent is unavailable"},
+                                        {"type": "notice", "message": "ignored"}]}
+            n.CATALOG["sonarr"]["port"] = srv.server_address[1]
+            d = n.Doctor()
+            d.section = "Apps"
+            n.doctor_app_api(d, "sonarr")
+            self.assertEqual(d.results, [("Apps", "warn", "Sonarr: Download client qBittorrent is unavailable")])
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_full_run_without_docker_does_not_crash(self):
+        n = load_engine(self.tmp, APPS="sonarr homepage", NAS_SHARES="", BACKUP="yes", NOTIFY_URL="",
+                        NEBULA_STATE=str(self.tmp / "state"))
+        n.cmd_secrets()
+        import io, contextlib
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = n.cmd_doctor()
+        out = buf.getvalue()
+        self.assertIn("nebula doctor", out)
+        self.assertIn("Sonarr", out)
+        self.assertIn("No alerts configured", out)
+        self.assertIn(rc, (0, 1))
 
 
 class WireTests(EngineTest):

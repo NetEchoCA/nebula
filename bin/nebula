@@ -38,6 +38,7 @@ ${C_BOLD}nebula${C_RESET} – home server toolkit
                          nightly restic backups to the NAS (+ second copy)
 
   ${C_BOLD}Info${C_RESET}
+    doctor               health check of everything (apps, NAS, DNS, certificate, backups...)
     secrets              show generated passwords and API keys (root)
     urls                 list app URLs
 EOF
@@ -61,6 +62,7 @@ case $cmd in
             nebula_py plex-login && nebula_py wire plex sonarr radarr lidarr ;;
   secrets)  need_root secrets; load_config; cat "$NEBULA_SECRETS" ;;
   urls)     need_root urls; load_config; nebula_py summary ;;
+  doctor)   need_root doctor; load_config; nebula_py doctor ;;
   mounts)   need_root mounts; /usr/local/sbin/nebula-mount-guard -v ;;
   status)
     need_root status; load_config

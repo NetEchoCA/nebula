@@ -177,6 +177,24 @@ The server shuts down cleanly when the battery is low, or after `UPS_SHUTDOWN_AF
 Every UPS event goes to ntfy: on battery (with charge and minutes left), power back, low battery, lost
 contact, replace battery, and shutting down.
 
+## Health check
+
+`sudo nebula doctor` (also run at the end of every install) checks everything read-only and marks each
+line ✓, ! or ✗, with the fix where there is one:
+
+* **System:** disk space, nebula's timers, reboot needed
+* **Network:** fixed IP in use, `home.<name>` resolving to the right address, certificate days left,
+  Tailscale and its subnet route
+* **NAS:** each share online, and every container using it really sees the share, not the empty folder
+  underneath
+* **Apps:** each one running and healthy, logins and API keys working, the *arr apps' own health warnings
+  (e.g. "download client unavailable"), Prowlarr indexers, SABnzbd servers, Plex claimed and its libraries,
+  Tautulli and Seerr connected, dockermgr-web answering
+* **Backups:** last success, size against the cap, second copy
+* **Power & alerts:** UPS status, whether alerts are set up
+
+It exits non-zero if anything is ✗.
+
 ## Alerts (ntfy)
 
 Set `NOTIFY_URL` to an [ntfy](https://ntfy.sh) topic (the wizard suggests a random one and sends a test)

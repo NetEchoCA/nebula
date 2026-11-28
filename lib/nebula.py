@@ -1947,6 +1947,302 @@ def cmd_smb_layout(host: str, share: str, auth: str) -> None:
     print(_sh(**kv), end="")
 
 
+# --------------------------------------------------------------------------- doctor
+class Doctor:
+    """Read-only health check. Each result is ok / warn / bad with a one-line fix."""
+
+    def __init__(self):
+        self.results: list[tuple[str, str, str]] = []   # (section, level, text)
+        self.section = ""
+
+    def add(self, level: str, text: str) -> None:
+        self.results.append((self.section, level, text))
+
+    def ok(self, t): self.add("ok", t)
+    def warn(self, t): self.add("warn", t)
+    def bad(self, t): self.add("bad", t)
+
+    def report(self) -> int:
+        sym = {"ok": _c("1;32", "✓"), "warn": _c("1;33", "!"), "bad": _c("1;31", "✗")}
+        print()
+        print(_c("1", f"nebula doctor – {env('HOST_NAME', 'server')} ({env('HOST_IP', '?')})"))
+        last = None
+        for section, level, text in self.results:
+            if section != last:
+                print(f"\n{_c('1', section)}")
+                last = section
+            print(f"  {sym[level]} {text}")
+        n = {k: sum(1 for r in self.results if r[1] == k) for k in ("ok", "warn", "bad")}
+        print(f"\n{n['ok']} OK, {n['warn']} warning(s), {n['bad']} problem(s)")
+        return 1 if n["bad"] else 0
+
+
+def _run(*cmd: str, timeout: int = 15) -> tuple[int, str]:
+    try:
+        r = subprocess.run(list(cmd), capture_output=True, text=True, timeout=timeout)
+        return r.returncode, (r.stdout or "").strip()
+    except (FileNotFoundError, subprocess.TimeoutExpired) as e:
+        return 127, str(e)
+
+
+def _inspect(name: str) -> dict:
+    rc, out = _run("docker", "inspect", name)
+    try:
+        return json.loads(out)[0] if rc == 0 else {}
+    except (ValueError, IndexError):
+        return {}
+
+
+def _cert_days(host: str, sni: str) -> int | None:
+    import ssl
+    import socket
+    ctx = ssl.create_default_context()
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    try:
+        with socket.create_connection((host, 443), timeout=8) as sock, ctx.wrap_socket(sock, server_hostname=sni) as tls:
+            der = tls.getpeercert(binary_form=True)
+        r = subprocess.run(["openssl", "x509", "-inform", "DER", "-noout", "-enddate"], input=der,
+                           capture_output=True, timeout=10)
+        end = r.stdout.decode().strip().split("=", 1)[-1]          # e.g. "Feb 25 12:00:00 2027 GMT"
+        return int((ssl.cert_time_to_seconds(end) - time.time()) // 86400)
+    except Exception:
+        return None
+
+
+def doctor_apps(d: Doctor) -> None:
+    d.section = "Apps"
+    for app in enabled():
+        c = CATALOG[app]
+        name = c.get("container", app)
+        info_ = _inspect(name)
+        state = (info_.get("State") or {})
+        if not info_:
+            d.bad(f"{c['title']}: container '{name}' doesn't exist – run: sudo nebula up {app}")
+            continue
+        if state.get("Status") != "running":
+            d.bad(f"{c['title']}: {state.get('Status', '?')} – start it: sudo nebula up {app}")
+            continue
+        health = (state.get("Health") or {}).get("Status")
+        if health == "unhealthy":
+            d.bad(f"{c['title']}: running but unhealthy – sudo nebula logs {app} --tail 50")
+            continue
+        try:
+            doctor_app_api(d, app)
+        except Exception as e:
+            d.warn(f"{c['title']}: couldn't check ({e!r})")
+    if dockermgr_on():
+        st, _ = http("GET", f"http://127.0.0.1:{env('DOCKERMGR_WEB_PORT', '5050')}/login", timeout=8)
+        if st == 200:
+            d.ok("Docker Manager (dockermgr-web): page answers")
+        else:
+            d.bad(f"Docker Manager: no answer on port {env('DOCKERMGR_WEB_PORT', '5050')} – systemctl status dockermgr-web")
+
+
+def doctor_app_api(d: Doctor, app: str) -> None:
+    c = CATALOG[app]
+    t = c["title"]
+    if app in ARR_APPS:
+        a = Arr(app)
+        st, health = a.call("GET", "/health", timeout=15)
+        if st != 200:
+            return d.bad(f"{t}: API not answering ({st}) – check its API key in {paths()['appdata']}/{app}/config.xml")
+        issues = [h for h in health or [] if h.get("type") in ("warning", "error")]
+        if not issues:
+            d.ok(f"{t}: running, no health issues")
+        for h in issues:
+            (d.bad if h.get("type") == "error" else d.warn)(f"{t}: {h.get('message', '').strip()}")
+        if app == "prowlarr":
+            _, idx = a.call("GET", "/indexer")
+            if isinstance(idx, list) and not idx:
+                d.warn("Prowlarr: no indexers yet – add some (or set NZBGEEK_API_KEY / PROWLARR_INDEXERS)")
+            elif isinstance(idx, list):
+                d.ok(f"Prowlarr: {len(idx)} indexer(s), synced to the *arr apps")
+        return
+    if app == "qbittorrent":
+        st, body = http("POST", local_url(app) + "/api/v2/auth/login", form={"username": app_user(), "password": app_password()},
+                        headers={"Referer": local_url(app)})
+        return d.ok(f"{t}: login works") if str(body).strip() == "Ok." else d.bad(f"{t}: login failed ({st})")
+    if app == "sabnzbd":
+        key = S.get("SABNZBD_API_KEY")
+        st, body = http("GET", f"{local_url(app)}/api?mode=get_config&section=servers&output=json&apikey={key}")
+        if st != 200:
+            return d.bad(f"{t}: API not answering ({st})")
+        servers = ((body or {}).get("config") or {}).get("servers") if isinstance(body, dict) else None
+        return d.ok(f"{t}: API OK, {len(servers)} usenet server(s)") if servers else d.warn(f"{t}: no usenet server – add one in SABnzbd > Config > Servers")
+    if app == "plex":
+        tok = plex_token()
+        st, _ = http("GET", f"{local_url(app)}/identity")
+        if st != 200:
+            return d.bad(f"{t}: not answering on 32400")
+        if not tok:
+            return d.bad(f"{t}: not claimed – run: sudo nebula plex-login")
+        st, body = http("GET", f"{local_url(app)}/library/sections?X-Plex-Token={tok}")
+        n = len(((body or {}).get("MediaContainer") or {}).get("Directory") or []) if isinstance(body, dict) else 0
+        return d.ok(f"{t}: claimed, {n} libraries")
+    if app == "tautulli":
+        st, body = http("GET", f"{local_url(app)}/api/v2?apikey={S.get('TAUTULLI_API_KEY')}&cmd=get_server_friendly_name")
+        ok_ = isinstance(body, dict) and body.get("response", {}).get("result") == "success"
+        return d.ok(f"{t}: connected to Plex") if ok_ else d.bad(f"{t}: not connected to Plex – sudo nebula wire tautulli")
+    if app == "seerr":
+        st, body = http("GET", local_url(app) + "/api/v1/settings/public")
+        ok_ = isinstance(body, dict) and body.get("initialized")
+        return d.ok(f"{t}: set up") if ok_ else d.warn(f"{t}: setup not finished – sudo nebula wire seerr")
+    if app == "jellyfin":
+        st, body = http("GET", local_url(app) + "/System/Info/Public")
+        ok_ = isinstance(body, dict) and body.get("StartupWizardCompleted")
+        return d.ok(f"{t}: set up") if ok_ else d.warn(f"{t}: startup wizard not done – sudo nebula wire jellyfin")
+    if app == "immich":
+        st, body = http("GET", local_url(app) + "/api/server/ping")
+        return d.ok(f"{t}: answering") if isinstance(body, dict) and body.get("res") == "pong" else d.bad(f"{t}: not answering ({st})")
+    if app == "npm":
+        return d.ok(f"{t}: admin login works") if npm_token_login(npm_email(), npm_password()) else d.bad(f"{t}: can't log in as {npm_email()}")
+    if app == "bazarr":
+        st, _ = http("GET", local_url(app) + "/api/system/status", headers={"X-API-KEY": S.get("BAZARR_API_KEY")})
+        return d.ok(f"{t}: API OK") if st == 200 else d.warn(f"{t}: API answered {st}")
+    st, _ = http("GET", local_url(app) + "/", timeout=8)
+    return d.ok(f"{t}: answering") if st and st < 500 else d.bad(f"{t}: not answering on port {c['port']}")
+
+
+def doctor_nas(d: Doctor) -> None:
+    d.section = "NAS"
+    mps = mountpoints()
+    if not mps:
+        return d.ok("No NAS shares configured")
+    for mp in mps:
+        rc, _ = _run("timeout", "10", "stat", "-f", mp)
+        if not os.path.ismount(mp) or rc != 0:
+            d.bad(f"{mp}: offline (locked, apps using it are stopped) – sudo nebula mounts")
+            continue
+        try:
+            sv = os.statvfs(mp)
+            free = sv.f_bavail * sv.f_frsize / 1e12
+            d.ok(f"{mp}: online, {free:.1f} TB free")
+        except OSError:
+            d.ok(f"{mp}: online")
+        # containers using it must see the share, not the folder underneath
+        rc, ids = _run("docker", "ps", "-q")
+        for cid in ids.split():
+            i = _inspect(cid)
+            pid = (i.get("State") or {}).get("Pid")
+            for m in i.get("Mounts") or []:
+                src = m.get("Source", "")
+                if m.get("Type") == "bind" and (src == mp or src.startswith(mp + "/")) and pid:
+                    try:
+                        lines = Path(f"/proc/{pid}/mountinfo").read_text().splitlines()
+                    except OSError:
+                        continue
+                    dest, best, fs = m.get("Destination", ""), -1, ""
+                    for ln in lines:
+                        parts = ln.split()
+                        mpnt = parts[4]
+                        if dest == mpnt or dest.startswith(mpnt.rstrip("/") + "/"):
+                            if len(mpnt) > best:
+                                best, fs = len(mpnt), parts[parts.index("-") + 1]
+                    if fs and fs not in ("cifs", "smb3", "nfs", "nfs4"):
+                        d.bad(f"{i.get('Name', cid).lstrip('/')}: sees the local folder at {dest}, not the share – sudo nebula mounts")
+                    break
+
+
+def cmd_doctor() -> int:
+    d = Doctor()
+    # System
+    d.section = "System"
+    for path in ["/", str(paths()["appdata"])]:
+        try:
+            sv = os.statvfs(path)
+        except OSError:
+            continue
+        used = 100 - sv.f_bavail * 100 // max(sv.f_blocks, 1)
+        free = sv.f_bavail * sv.f_frsize / 1e9
+        msg = f"Disk {path}: {used}% used ({free:.0f} GB free)"
+        (d.bad if used >= int(env("DISK_WARN_PERCENT", "90")) else d.ok)(msg)
+    for timer, wanted in (("nebula-mount-guard.timer", bool(mountpoints())), ("nebula-monitor.timer", True),
+                          ("nebula-cleanup.timer", True), ("nebula-backup.timer", truthy(env("BACKUP", "no")))):
+        if wanted:
+            rc, _ = _run("systemctl", "is-active", "--quiet", timer)
+            (d.ok if rc == 0 else d.bad)(f"{timer}: {'active' if rc == 0 else 'NOT active – sudo nebula deploy'}")
+    rc, kernel = _run("uname", "-r")
+    def vkey(v: str):        # version order, so 6.12.115 > 6.12.33
+        return [int(x) if x.isdigit() else x for x in re.split(r"(\d+)", v)]
+    vm = sorted((p.name[8:] for p in Path("/boot").glob("vmlinuz-*")), key=vkey)
+    if vm and kernel and vkey(vm[-1]) > vkey(kernel):
+        d.warn(f"Reboot needed for the new kernel {vm[-1]} (running {kernel})")
+
+    # Network
+    d.section = "Network"
+    if truthy(env("STATIC_IP", "no")) and env("STATIC_ADDRESS"):
+        rc, addrs = _run("ip", "-4", "-o", "addr")
+        want = env("STATIC_ADDRESS").split("/")[0]
+        (d.ok if f" {want}/" in addrs else d.warn)(
+            f"Fixed IP {want}: " + ("in use" if f" {want}/" in addrs else "set, applies after: sudo reboot"))
+    domain = env("DOMAIN")
+    if domain and is_on("npm"):
+        import socket
+        want_ip = dns_target()[0] if env("CLOUDFLARE_DNS_API_TOKEN") else env("HOST_IP")
+        try:
+            got = socket.gethostbyname(f"home.{domain}")
+            (d.ok if got == want_ip else d.warn)(f"home.{domain} -> {got}" + ("" if got == want_ip else f" (expected {want_ip}; DNS may still be updating)"))
+        except OSError:
+            d.bad(f"home.{domain} doesn't resolve – check the Cloudflare record (or your router's DNS rebinding protection)")
+        if env("CLOUDFLARE_DNS_API_TOKEN"):
+            days = _cert_days("127.0.0.1", f"home.{domain}")
+            if days is None:
+                d.bad(f"No HTTPS certificate on home.{domain} – check Nginx Proxy Manager > SSL Certificates")
+            else:
+                (d.ok if days >= 14 else d.warn)(f"Certificate *.{domain}: {days} days left")
+    if truthy(env("TAILSCALE", "no")):
+        rc, out = _run("tailscale", "status", "--json")
+        try:
+            ts = json.loads(out) if rc == 0 else {}
+        except ValueError:
+            ts = {}
+        if ts.get("BackendState") == "Running":
+            ips = (ts.get("Self") or {}).get("TailscaleIPs") or []
+            d.ok(f"Tailscale connected ({ips[0] if ips else '?'})")
+            if env("TS_ADVERTISE_ROUTES"):
+                pr = (ts.get("Self") or {}).get("PrimaryRoutes") or []
+                (d.ok if pr else d.warn)("Subnet route " + (", ".join(pr) + " live" if pr else "advertised but not approved – admin console > Machines"))
+        else:
+            d.bad("Tailscale not connected – sudo nebula deploy --only tailscale")
+
+    doctor_nas(d)
+    doctor_apps(d)
+
+    # Backups
+    d.section = "Backups"
+    if truthy(env("BACKUP", "no")):
+        last = Path(env("NEBULA_STATE", "/var/lib/nebula")) / "backup-last-success"
+        if last.exists():
+            age_h = (time.time() - last.stat().st_mtime) / 3600
+            (d.ok if age_h < 36 else d.bad)(f"Last backup {age_h:.0f} h ago" + ("" if age_h < 36 else " – sudo nebula backup status"))
+        else:
+            d.warn("No successful backup yet – the first runs tonight (or now: sudo nebula backup run)")
+        try:
+            meta = json.loads((Path(env("NEBULA_STATE", "/var/lib/nebula")) / "backup-last.json").read_text())
+            d.ok(f"Backups use {meta.get('bytes', 0) / 1e9:.1f} GB of the {env('BACKUP_MAX_SIZE', '20G')} cap")
+        except (OSError, ValueError):
+            pass
+        if env("BACKUP_SECONDARY"):
+            failing = (Path(env("NEBULA_STATE", "/var/lib/nebula")) / "alerts" / "backup-secondary").exists()
+            (d.bad if failing else d.ok)(f"Second copy to {env('BACKUP_SECONDARY')[5:]}" + (": failing – sudo nebula backup key" if failing else ""))
+    else:
+        d.warn("Backups are off (BACKUP=no)")
+
+    # UPS + alerts
+    d.section = "Power & alerts"
+    if env("UPS_MODE", "none") in ("usb", "nas"):
+        target = (Path("/etc/nut/nebula.env").read_text().split("UPS_TARGET=")[-1].splitlines()[0]
+                  if Path("/etc/nut/nebula.env").exists() else "ups@localhost")
+        rc, status = _run("upsc", target.strip("'\""), "ups.status")
+        (d.ok if rc == 0 and status else d.bad)(f"UPS {target}: " + (status if rc == 0 and status else "not reachable – sudo nebula deploy --only ups"))
+    if env("NOTIFY_URL"):
+        d.ok(f"Alerts go to {env('NOTIFY_URL')}")
+    else:
+        d.warn("No alerts configured (NOTIFY_URL) – you won't hear about problems")
+    return d.report()
+
+
 # --------------------------------------------------------------------------- main
 def main(argv: list[str]) -> int:
     if not argv:
@@ -1967,6 +2263,8 @@ def main(argv: list[str]) -> int:
         cmd_homepage()
     elif cmd == "summary":
         cmd_summary()
+    elif cmd == "doctor":
+        rc = cmd_doctor()
     elif cmd == "plex-login":
         rc = cmd_plex_login()
     elif cmd == "smb-shares":
