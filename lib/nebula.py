@@ -345,10 +345,19 @@ def service_extras() -> dict[str, dict]:
     extras: dict[str, dict] = {}
     if is_on("homepage") and mountpoints():
         extras["homepage"] = {"volumes": [f"{mp}:{mp}:ro" for mp in mountpoints()]}
-    if Path("/dev/dri").exists():
-        for app in ("plex", "jellyfin"):
-            if is_on(app):
-                extras[app] = {"devices": ["/dev/dri:/dev/dri"]}
+    g = gpu_info() if hw_transcode_on() else {}
+    for app in ("plex", "jellyfin"):
+        if not is_on(app):
+            continue
+        add: dict = {}
+        if g.get("vaapi"):
+            add["devices"] = ["/dev/dri:/dev/dri"]
+        if g.get("nvidia"):
+            add["environment"] = ["NVIDIA_VISIBLE_DEVICES=all", "NVIDIA_DRIVER_CAPABILITIES=compute,video,utility"]
+            add["deploy"] = {"resources": {"reservations": {"devices": [
+                {"driver": "nvidia", "count": "all", "capabilities": ["gpu"]}]}}}
+        if add:
+            extras[app] = add
     return extras
 
 
@@ -950,6 +959,22 @@ def wire_bazarr() -> None:
 
 
 # --------------------------------------------------------------------------- Plex
+PLEX_TV = "https://plex.tv"
+
+
+def plex_tv(path: str) -> str:
+    return env("PLEX_TV_BASE", PLEX_TV) + path
+
+
+def plex_headers(token: str = "") -> dict:
+    h = {"Accept": "application/json", "X-Plex-Product": "Nebula", "X-Plex-Version": "1.0",
+         "X-Plex-Client-Identifier": S.ensure("PLEX_CLIENT_ID", lambda: "nebula-" + pysecrets.token_hex(8)),
+         "X-Plex-Device-Name": f"nebula setup on {env('HOST_NAME', 'server')}"}
+    if token:
+        h["X-Plex-Token"] = token
+    return h
+
+
 def plex_prefs() -> Path:
     return paths()["appdata"] / "plex" / "Library" / "Application Support" / "Plex Media Server" / "Preferences.xml"
 
@@ -964,19 +989,164 @@ def plex_token() -> str:
         return ""
 
 
+def plex_account_token() -> str:
+    return env("PLEX_ACCOUNT_TOKEN") or S.get("PLEX_ACCOUNT_TOKEN")
+
+
+def plex_account(token: str) -> dict | None:
+    st, body = http("GET", plex_tv("/api/v2/user"), headers=plex_headers(token))
+    return body if st == 200 and isinstance(body, dict) else None
+
+
+def plex_pass(account: dict | None) -> bool:
+    sub = (account or {}).get("subscription") or {}
+    return bool(sub.get("active"))
+
+
+def cmd_plex_login(timeout: int = 600) -> int:
+    """Sign in to plex.tv with a plex.tv/link code (works with Google/Apple sign-in too)
+    and keep the account token, so nebula can claim the server itself."""
+    tok = plex_account_token()
+    acct = plex_account(tok) if tok else None
+    if acct:
+        ok(f"plex: signed in as {acct.get('username') or acct.get('email')}"
+           f" (Plex Pass: {'yes' if plex_pass(acct) else 'no'})")
+        return 0
+    st, pin = http("POST", plex_tv("/api/v2/pins?strong=false"), headers=plex_headers())
+    if st not in (200, 201) or not isinstance(pin, dict) or not pin.get("code"):
+        warn(f"plex: could not get a sign-in code from plex.tv ({st})")
+        return 1
+    print()
+    print(_c("1", "  Sign in to Plex") + " (your Plex Pass account):")
+    print(f"    1. Open {_c('1;36', 'https://plex.tv/link')} on your phone or computer and sign in as usual")
+    print(f"    2. Enter this code:  {_c('1;35', ' '.join(pin['code']))}")
+    print("    Waiting for you... (Ctrl-C to skip; run `sudo nebula plex-login` later)", flush=True)
+    deadline = time.time() + timeout
+    try:
+        while time.time() < deadline:
+            st, cur = http("GET", plex_tv(f"/api/v2/pins/{pin['id']}"), headers=plex_headers())
+            if st == 200 and isinstance(cur, dict) and cur.get("authToken"):
+                S.set("PLEX_ACCOUNT_TOKEN", cur["authToken"])
+                acct = plex_account(cur["authToken"])
+                ok(f"plex: signed in as {(acct or {}).get('username') or (acct or {}).get('email') or 'your account'}"
+                   f" (Plex Pass: {'yes' if plex_pass(acct) else 'no'})")
+                return 0
+            time.sleep(2)
+    except KeyboardInterrupt:
+        print()
+    warn("plex: sign-in skipped – run `sudo nebula plex-login` to claim the server later")
+    return 1
+
+
+def plex_claim(base: str, account_token: str) -> bool:
+    """Claim the running, unclaimed server for the signed-in account (no 4-minute
+    PLEX_CLAIM race, no container recreate)."""
+    st, body = http("GET", plex_tv("/api/claim/token.json"), headers=plex_headers(account_token))
+    claim = body.get("token") if st == 200 and isinstance(body, dict) else None
+    if not claim:
+        warn(f"plex: could not get a claim token from plex.tv ({st})")
+        return False
+    st, _ = http("POST", f"{base}/myplex/claim?{urllib.parse.urlencode({'token': claim})}",
+                 headers=plex_headers())
+    if st not in (200, 201):
+        warn(f"plex: the server refused the claim ({st})")
+        return False
+    return True
+
+
+def gpu_info() -> dict:
+    """What hardware transcoding this host can offer. NEBULA_GPU (json) overrides, for tests."""
+    if env("NEBULA_GPU"):
+        return json.loads(env("NEBULA_GPU"))
+    vendors = set()
+    for f in Path("/sys/class/drm").glob("card*/device/vendor"):
+        try:
+            vendors.add(f.read_text().strip().lower())
+        except OSError:
+            pass
+    render = any(Path("/dev/dri").glob("renderD*"))
+    nvidia_card = "0x10de" in vendors or Path("/dev/nvidia0").exists()
+    nvidia_ready = False
+    if nvidia_card and shutil.which("nvidia-smi") and shutil.which("docker"):
+        smi = subprocess.run(["nvidia-smi", "-L"], capture_output=True, text=True)
+        rt = subprocess.run(["docker", "info", "--format", "{{json .Runtimes}}"], capture_output=True, text=True)
+        nvidia_ready = smi.returncode == 0 and "nvidia" in rt.stdout
+    return {"intel": "0x8086" in vendors and render, "amd": "0x1002" in vendors and render,
+            "vaapi": render, "nvidia_card": nvidia_card, "nvidia": nvidia_ready}
+
+
+def hw_transcode_on() -> bool:
+    return env("PLEX_HW_TRANSCODE", "auto").lower() not in ("off", "no", "false", "0")
+
+
+def gpu_label(g: dict) -> str:
+    names = [n for n, k in (("Intel Quick Sync", "intel"), ("AMD VAAPI", "amd"), ("NVIDIA NVENC", "nvidia")) if g.get(k)]
+    if not names and g.get("vaapi"):
+        names = ["VAAPI"]
+    return " + ".join(names)
+
+
+def plex_set_prefs(base: str, token: str, prefs: dict) -> list[str]:
+    failed = []
+    for k, v in prefs.items():
+        st, _ = http("PUT", f"{base}/:/prefs?{urllib.parse.urlencode({k: v, 'X-Plex-Token': token})}")
+        if st not in (200, 204):
+            failed.append(k)
+    return failed
+
+
 def wire_plex() -> None:
     base = local_url("plex")
     if not wait_for(base + "/identity", what="plex"):
         return
-    token = ""
-    for _ in range(20):
-        token = plex_token()
+    token = plex_token()
+    acct_token = plex_account_token()
+    if not token and acct_token and plex_claim(base, acct_token):
+        for _ in range(20):
+            token = plex_token()
+            if token:
+                break
+            time.sleep(3)
         if token:
-            break
-        time.sleep(3)
+            ok("plex: server claimed for your account")
     if not token:
-        return warn(f"plex: not claimed yet – open http://{env('HOST_IP')}:32400/web, sign in, then run: nebula wire")
+        for _ in range(10):          # a PLEX_CLAIM given at container start may still be processing
+            token = plex_token()
+            if token:
+                break
+            time.sleep(3)
+    if not token:
+        return warn("plex: not claimed yet – run `sudo nebula plex-login` (or sign in at "
+                    f"http://{env('HOST_IP')}:32400/web), then: sudo nebula wire plex sonarr radarr lidarr")
     S.set("PLEX_TOKEN", token)
+
+    acct = plex_account(acct_token or token)
+    has_pass = plex_pass(acct)
+    g = gpu_info()
+    prefs = {
+        "FriendlyName": env("PLEX_SERVER_NAME") or env("HOST_NAME", "nebula"),
+        # NAS shares can drop out: never let a scan of an offline share empty the library.
+        "autoEmptyTrash": 0,
+        # SMB has no file-change events; the *arr apps notify Plex, plus an hourly scan as a safety net.
+        "ScheduledLibraryUpdatesEnabled": 1,
+        "ScheduledLibraryUpdateInterval": 3600,
+    }
+    hw = hw_transcode_on() and (g.get("vaapi") or g.get("nvidia"))
+    if hw:
+        prefs.update(HardwareAcceleratedCodecs=1, HardwareAcceleratedEncoders=1)
+    failed = plex_set_prefs(base, token, prefs)
+    if failed:
+        warn(f"plex: could not set {', '.join(failed)}")
+    ok(f"plex: server '{prefs['FriendlyName']}' configured (trash kept when shares go offline, hourly scans)")
+    if hw:
+        ok(f"plex: hardware transcoding enabled ({gpu_label(g)})")
+        if acct and not has_pass:
+            warn("plex: hardware transcoding needs Plex Pass – it is switched on and starts working once the account has it")
+    elif hw_transcode_on() and g.get("nvidia_card"):
+        warn("plex: NVIDIA GPU found but not usable by Docker (driver or nvidia-container-toolkit missing) – software transcoding for now")
+    elif hw_transcode_on():
+        info("plex: no GPU found – using software transcoding")
+
     q = {"X-Plex-Token": token}
     st, body = http("GET", f"{base}/library/sections?{urllib.parse.urlencode(q)}")
     have = set()
@@ -1410,7 +1580,7 @@ def cmd_summary() -> None:
         if r.returncode == 0 and len(parts) > 1:
             print(f"  Over Tailscale: http://{parts[1]}:<port> or http://{parts[0]}:<port> from any of your devices")
     if is_on("plex") and not S.get("PLEX_TOKEN"):
-        print(f"  Plex is not claimed yet: open http://{env('HOST_IP')}:32400/web, sign in, then run `nebula wire plex sonarr radarr lidarr`")
+        print("  Plex is not claimed yet: run `sudo nebula plex-login` (shows a plex.tv/link code)")
     if is_on("prowlarr") and not prowlarr_indexer_specs():
         print("  Next: add your indexers in Prowlarr – they sync to Sonarr/Radarr/Lidarr automatically.")
 
@@ -1421,6 +1591,7 @@ def main(argv: list[str]) -> int:
         print(__doc__)
         return 1
     cmd, rest = argv[0], argv[1:]
+    rc = 0
     if cmd == "secrets":
         cmd_secrets()
     elif cmd == "render":
@@ -1434,6 +1605,11 @@ def main(argv: list[str]) -> int:
         cmd_homepage()
     elif cmd == "summary":
         cmd_summary()
+    elif cmd == "plex-login":
+        rc = cmd_plex_login()
+    elif cmd == "gpu":
+        g = gpu_info()
+        print(json.dumps(dict(g, label=gpu_label(g))))
     elif cmd == "dockermgr-login":
         cmd_dockermgr_login(rest[0])
     elif cmd == "qbit-hash":
@@ -1444,7 +1620,7 @@ def main(argv: list[str]) -> int:
     if WARNINGS and env("NEBULA_WARN_FILE"):
         with open(env("NEBULA_WARN_FILE"), "a") as fh:
             fh.writelines(w.replace("\n", " ") + "\n" for w in WARNINGS)
-    return 0
+    return rc
 
 
 if __name__ == "__main__":

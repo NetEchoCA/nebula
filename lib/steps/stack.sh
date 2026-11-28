@@ -6,6 +6,36 @@ _plex_claimed() {
   grep -qs 'PlexOnlineToken="[^"]' "$APPDATA/plex/Library/Application Support/Plex Media Server/Preferences.xml"
 }
 
+# Host-side pieces for hardware transcoding (Plex/Jellyfin get the devices in render).
+_gpu_setup() {
+  [[ ${PLEX_HW_TRANSCODE:-auto} =~ ^(off|no|false|0)$ ]] && return 0
+  app_enabled plex || app_enabled jellyfin || return 0
+  if grep -qsx 0x10de /sys/class/drm/card*/device/vendor || [[ -e /dev/nvidia0 ]]; then
+    if ! nvidia-smi -L >/dev/null 2>&1; then
+      warn "NVIDIA GPU found but its driver isn't installed – install it (apt install nvidia-driver firmware-misc-nonfree), reboot, then run: nebula deploy --only stack"
+    elif ! docker info --format '{{json .Runtimes}}' 2>/dev/null | grep -q nvidia; then
+      info "NVIDIA GPU found – installing the NVIDIA Container Toolkit so Plex can use NVENC..."
+      if curl -fsSL https://nvidia.github.io/libnvidia-container/gpgkey \
+           | gpg --dearmor --yes -o /usr/share/keyrings/nvidia-container-toolkit-keyring.gpg \
+         && curl -fsSL https://nvidia.github.io/libnvidia-container/stable/deb/nvidia-container-toolkit.list \
+           | sed 's#deb https://#deb [signed-by=/usr/share/keyrings/nvidia-container-toolkit-keyring.gpg] https://#g' \
+           >/etc/apt/sources.list.d/nvidia-container-toolkit.list \
+         && apt-get update -qq && apt_install nvidia-container-toolkit \
+         && nvidia-ctk runtime configure --runtime=docker >/dev/null && systemctl restart docker; then
+        ok "NVIDIA Container Toolkit installed"
+      else
+        warn "Installing the NVIDIA Container Toolkit failed – Plex will use software transcoding"
+      fi
+    fi
+  fi
+  if grep -qsx 0x8086 /sys/class/drm/card*/device/vendor; then
+    # GuC/HuC firmware for Intel low-power (Quick Sync) encoding
+    apt_install firmware-misc-nonfree 2>/dev/null || info "firmware-misc-nonfree not available (non-free-firmware repo off?) – Quick Sync may be limited"
+  fi
+  local g; g="$(nebula_py gpu 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("label",""))' 2>/dev/null || true)"
+  if [[ -n $g ]]; then ok "Hardware transcoding available: $g"; else info "No GPU for hardware transcoding – Plex will transcode in software"; fi
+}
+
 step_stack() {
   step "Apps"
   [[ -n ${APPS:-} ]] || { info "No apps selected"; return 0; }
@@ -16,6 +46,7 @@ step_stack() {
 
   nebula_py secrets
   load_config
+  _gpu_setup
   nebula_py render
   nebula_py preseed
 
@@ -30,12 +61,9 @@ step_stack() {
 
   local recreate_plex=0
   if app_enabled plex && ! _plex_claimed; then
-    if [[ -z ${PLEX_CLAIM:-} ]] && have_tty; then
-      printf '\n%sPlex:%s open %shttps://plex.tv/claim%s, sign in and paste the claim token here.\n' \
-        "$C_BOLD" "$C_RESET" "$C_CYAN" "$C_RESET" >/dev/tty
-      printf '      (tokens expire after 4 minutes; leave blank to claim later in the Plex web UI)\n' >/dev/tty
-      ask PLEX_CLAIM "Plex claim token" ""
-    fi
+    # Preferred: sign in with a plex.tv/link code; nebula then claims the server itself.
+    if [[ -z ${PLEX_CLAIM:-} ]] && have_tty; then nebula_py plex-login || true; fi
+    # Fallback for unattended runs: a PLEX_CLAIM token passed to the container at start.
     export PLEX_CLAIM
     [[ -n ${PLEX_CLAIM:-} ]] && docker inspect plex >/dev/null 2>&1 && recreate_plex=1
   fi

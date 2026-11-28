@@ -51,7 +51,13 @@ To run it unattended, use `deploy.sh | sh -s -- --config https://…/my.conf` (a
 * **qBittorrent.** Login (PBKDF2 hash), save paths, and the tv/movies/music categories. With the VPN option, it runs inside gluetun's network, so the kill switch is built in.
 * **SABnzbd.** API keys, login, folders, categories, a host whitelist, and your usenet server if you set `USENET_*`.
 * **Bazarr.** Connected to Sonarr and Radarr, with login set.
-* **Plex.** Claimed during install (paste the token from plex.tv/claim when asked). Movies, TV and Music libraries are created.
+* **Plex.**
+  * **Sign-in:** the wizard shows a code to enter at **plex.tv/link**. This works with Google or Apple sign-in, and there's no password to type.
+  * **Claiming:** nebula then claims the server for that (Plex Pass) account itself, with no 4-minute claim-token race.
+  * **Libraries:** Movies, TV Shows and Music are created.
+  * **Settings:** server name; **Empty trash automatically** turned off, so a NAS outage can't wipe the library; hourly library scans as a safety net (SMB has no file-change events).
+  * **Hardware transcoding:** an Intel (Quick Sync), AMD (VAAPI) or NVIDIA (NVENC) GPU is detected, passed into the container, and turned on in Plex. For NVIDIA the container toolkit is installed; for Intel, the GuC/HuC firmware.
+  * **Later:** `sudo nebula plex-login` signs in and claims the server at any time.
 * **Jellyfin.** The startup wizard is completed for you, an admin user is created, libraries are added, and an API key is made for Homepage.
 * **Immich.** The admin account is created and an API key is made for Homepage. The database stays on the local disk.
 * **Nginx Proxy Manager.** An admin account is set. The wizard asks for the `*` in `home.*.netecho.ca` (e.g. `nova`) and a Cloudflare API token. With those, nebula sets up:
@@ -66,7 +72,7 @@ To run it unattended, use `deploy.sh | sh -s -- --config https://…/my.conf` (a
 
 * Indexers that need a username/password or cookies (most private torrent trackers), and your usenet provider if you didn't set it in the config.
 * Bazarr subtitle languages and providers.
-* Plex, if you skipped the claim prompt. Sign in at `http://SERVER:32400/web`, then run `nebula wire plex sonarr radarr lidarr`.
+* Plex, if you skipped the sign-in: run `sudo nebula plex-login`.
 
 ## NAS protection
 

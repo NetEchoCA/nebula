@@ -102,6 +102,14 @@ run_wizard() {
   done
   APPS="${sel[*]}"
 
+  if app_enabled plex && command -v python3 >/dev/null 2>&1; then
+    printf '\n%s-- Plex --%s\n' "$C_BOLD" "$C_RESET" >/dev/tty
+    local plex_now=yes
+    info "Signing in now lets nebula claim the server for your (Plex Pass) account and finish Plex unattended."
+    ask_yn plex_now "Sign in to Plex now with a plex.tv/link code?"
+    [[ $plex_now == yes ]] && { nebula_py plex-login || true; }
+  fi
+
   if app_enabled immich; then
     [[ $PHOTOS_ROOT == /mnt/nas/media/photos && $MEDIA_ROOT != /mnt/nas/media ]] && PHOTOS_ROOT="$MEDIA_ROOT/photos"
     ask PHOTOS_ROOT "Immich photo library folder"

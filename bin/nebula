@@ -17,7 +17,8 @@ ${C_BOLD}nebula${C_RESET} – home server toolkit
                          --only base,users,tailscale,nas,docker,stack,dockermgr  --skip ...
     update               pull the latest nebula from git, then deploy
     config               edit /etc/nebula/nebula.conf
-    wire [app ...]       re-run app auto-configuration (after claiming Plex, etc.)
+    wire [app ...]       re-run app auto-configuration
+    plex-login           sign in to Plex (plex.tv/link code), claim + configure the server
     homepage             regenerate the Homepage dashboard
 
   ${C_BOLD}Apps${C_RESET}
@@ -52,6 +53,8 @@ case $cmd in
             echo "Apply with: nebula deploy" ;;
   wire)     need_root wire "$@"; load_config; nebula_py wire "$@" ;;
   homepage) need_root homepage; load_config; nebula_py homepage ;;
+  plex-login) need_root plex-login; load_config
+            nebula_py plex-login && nebula_py wire plex sonarr radarr lidarr ;;
   secrets)  need_root secrets; load_config; cat "$NEBULA_SECRETS" ;;
   urls)     need_root urls; load_config; nebula_py summary ;;
   mounts)   need_root mounts; /usr/local/sbin/nebula-mount-guard -v ;;

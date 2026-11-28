@@ -44,6 +44,7 @@ def load_engine(tmp: Path, **overrides):
         "LIB_MOVIES": "media/movies", "LIB_TV": "media/tv", "LIB_MUSIC": "media/music",
         "DL_TORRENTS": "torrents", "DL_USENET": "usenet",
         "QBIT_VPN": "no", "DOMAIN": "", "USENET_HOST": "",
+        "NEBULA_GPU": '{"vaapi": false, "nvidia": false, "nvidia_card": false}',
     }
     env.update(overrides)
     for k in list(os.environ):
@@ -452,7 +453,112 @@ class FakeNPM(BaseHTTPRequestHandler):
         self._send(404, {})
 
 
+class FakePlex(BaseHTTPRequestHandler):
+    """plex.tv (pins, user, claim token) and a Plex Media Server in one."""
+    state: dict = {}
+
+    def log_message(self, *a):
+        pass
+
+    def _send(self, code, body=None):
+        raw = json.dumps(body if body is not None else {}).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def do_POST(self):
+        from urllib.parse import urlparse, parse_qs
+        u = urlparse(self.path)
+        q = {k: v[0] for k, v in parse_qs(u.query).items()}
+        st = self.state
+        if u.path == "/api/v2/pins":
+            return self._send(201, {"id": 42, "code": "ABCD"})
+        if u.path == "/myplex/claim":
+            assert q["token"] == "claim-xyz"
+            st["prefs_xml"].parent.mkdir(parents=True, exist_ok=True)
+            st["prefs_xml"].write_text('<Preferences PlexOnlineToken="server-tok"/>')
+            return self._send(200)
+        if u.path == "/library/sections":
+            st["libs"].append((q["name"], q["location"], q["agent"]))
+            return self._send(201)
+        self._send(404)
+
+    def do_GET(self):
+        from urllib.parse import urlparse
+        u = urlparse(self.path)
+        st = self.state
+        if u.path == "/api/v2/pins/42":
+            st["polls"] += 1
+            return self._send(200, {"id": 42, "authToken": "acct-tok" if st["polls"] >= 2 else None})
+        if u.path == "/api/v2/user":
+            if self.headers.get("X-Plex-Token") in ("acct-tok", "server-tok"):
+                return self._send(200, {"username": "netecho", "subscription": {"active": True, "plan": "lifetime"}})
+            return self._send(401)
+        if u.path == "/api/claim/token.json":
+            return self._send(200, {"token": "claim-xyz"})
+        if u.path == "/identity":
+            return self._send(200, {"MediaContainer": {"claimed": False}})
+        if u.path == "/library/sections":
+            return self._send(200, {"MediaContainer": {"Directory": [
+                {"Location": [{"path": loc}]} for _, loc, _ in st["libs"]]}})
+        self._send(404)
+
+    def do_PUT(self):
+        from urllib.parse import urlparse, parse_qs
+        u = urlparse(self.path)
+        if u.path == "/:/prefs":
+            q = {k: v[0] for k, v in parse_qs(u.query).items()}
+            assert q.pop("X-Plex-Token") == "server-tok"
+            self.state["prefs"].update(q)
+            return self._send(200)
+        self._send(404)
+
+
 class WireTests(EngineTest):
+    def test_plex_link_claim_prefs_libraries(self):
+        srv = HTTPServer(("127.0.0.1", 0), FakePlex)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            port = srv.server_address[1]
+            n = load_engine(self.tmp, APPS="plex", PLEX_TV_BASE=f"http://127.0.0.1:{port}",
+                            NEBULA_GPU='{"intel": true, "vaapi": true, "nvidia": false}')
+            n.CATALOG["plex"]["port"] = port
+            FakePlex.state = {"polls": 0, "libs": [], "prefs": {}, "prefs_xml": n.plex_prefs()}
+            self.assertEqual(n.cmd_plex_login(timeout=20), 0)
+            self.assertEqual(n.S.get("PLEX_ACCOUNT_TOKEN"), "acct-tok")
+            self.assertEqual(n.cmd_plex_login(timeout=20), 0)     # already signed in: no new pin
+            n.wire_plex()
+            n.wire_plex()                                         # re-run: no duplicate libraries
+            st = FakePlex.state
+            self.assertEqual(n.S.get("PLEX_TOKEN"), "server-tok")
+            self.assertEqual(st["prefs"]["HardwareAcceleratedCodecs"], "1")
+            self.assertEqual(st["prefs"]["HardwareAcceleratedEncoders"], "1")
+            self.assertEqual(st["prefs"]["autoEmptyTrash"], "0")
+            self.assertEqual(st["prefs"]["FriendlyName"], "nebula1")
+            self.assertEqual([lib[0] for lib in st["libs"]], ["Movies", "TV Shows", "Music"])
+            self.assertEqual(st["libs"][1][1], "/data/media/tv")
+            self.assertEqual(n.WARNINGS, [])
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    @unittest.skipUnless(yaml, "PyYAML not installed")
+    def test_gpu_devices_in_plex_compose(self):
+        for gpu, want_dri, want_nv in (('{"vaapi": true, "intel": true}', True, False),
+                                       ('{"vaapi": false, "nvidia": true}', False, True),
+                                       ('{"vaapi": true}', False, False)):
+            hw = "off" if gpu == '{"vaapi": true}' else "auto"
+            n = load_engine(self.tmp, APPS="plex", NEBULA_GPU=gpu, PLEX_HW_TRANSCODE=hw)
+            n.cmd_secrets()
+            n.cmd_render()
+            svc = yaml.safe_load((Path(os.environ["STACK_DIR"]) / "plex" / "compose.yml").read_text())["services"]["plex"]
+            self.assertEqual("/dev/dri:/dev/dri" in svc.get("devices", []), want_dri, gpu)
+            self.assertEqual("deploy" in svc, want_nv, gpu)
+            if want_nv:
+                self.assertIn("NVIDIA_DRIVER_CAPABILITIES=compute,video,utility", svc["environment"])
+
     def test_npm_login_set_and_rotated(self):
         srv = HTTPServer(("127.0.0.1", 0), FakeNPM)
         threading.Thread(target=srv.serve_forever, daemon=True).start()

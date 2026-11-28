@@ -102,10 +102,13 @@ NZBGEEK_API_KEY=""                 # from https://nzbgeek.info â†’ My Account â†
 PROWLARR_INDEXERS=""
 
 # ---- Plex -------------------------------------------------------------------
-# Claim tokens from https://plex.tv/claim expire after 4 minutes, so the
-# installer asks for one right before Plex starts. Set it here only for
-# unattended runs you start within 4 minutes of getting the token.
+# Fallback only: a token from https://plex.tv/claim (expires after 4 minutes),
+# for unattended runs started within 4 minutes of getting it.
 PLEX_CLAIM=""
+# Normally you sign in with a plex.tv/link code during setup (or `sudo nebula plex-login`)
+# and nebula claims the server itself; the claim token above is only a fallback.
+PLEX_SERVER_NAME=""                # blank = the hostname
+PLEX_HW_TRANSCODE="auto"           # auto = use an Intel/AMD/NVIDIA GPU if found (needs Plex Pass); off
 
 # ---- Reverse proxy (Nginx Proxy Manager) ------------------------------------
 # Every app gets https://<app>.<SERVER_LABEL>.<BASE_DOMAIN>, e.g. with
