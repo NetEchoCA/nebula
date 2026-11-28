@@ -35,9 +35,15 @@ source "$CONF"
 
 log()    { logger -t nebula-mount-guard -- "$*" 2>/dev/null; echo "$*"; }
 vlog()   { ((VERBOSE)) && echo "$*"; return 0; }
+# notify [down|up] "message" – through nebula-notify (ntfy), when NOTIFY_URL is set
 notify() {
+  local kind=$1; shift
   [[ -n ${NOTIFY_URL:-} ]] || return 0
-  curl -fsS -m 10 -H "Title: nebula $(hostname -s)" -d "$*" "$NOTIFY_URL" >/dev/null 2>&1 || true
+  if [[ $kind == down ]]; then
+    /usr/local/sbin/nebula-notify -p high -t warning "NAS share offline" "$*" || true
+  else
+    /usr/local/sbin/nebula-notify -t white_check_mark "NAS share back online" "$*" || true
+  fi
 }
 state_key() { systemd-escape -p "$1"; }
 
@@ -147,7 +153,7 @@ for entry in $NAS_SHARES; do
   if is_healthy "$mp"; then
     HEALTHY[$mp]=1
     vlog "OK      $mp"
-    if [[ -e $key ]]; then rm -f "$key"; log "$mp is back online"; notify "$mp is back online"; fi
+    if [[ -e $key ]]; then rm -f "$key"; log "$mp is back online"; notify up "$mp is back online"; fi
     fix_stale_views "$mp"
     continue
   fi
@@ -161,7 +167,7 @@ for entry in $NAS_SHARES; do
   if timeout 60 mount "$mp" >/dev/null 2>&1 && is_healthy "$mp"; then
     HEALTHY[$mp]=1
     log "Remounted $mp"
-    if [[ -e $key ]]; then rm -f "$key"; notify "$mp is back online (remounted)"; fi
+    if [[ -e $key ]]; then rm -f "$key"; notify up "$mp is back online (remounted)"; fi
     TABLE="$(container_table)"
     restart_dependents "$mp" "share was remounted"
     TABLE="$(container_table)"
@@ -171,7 +177,7 @@ for entry in $NAS_SHARES; do
     if [[ ! -e $key ]]; then
       touch "$key"
       log "$mp is OFFLINE – mountpoint locked, will retry in 5 minutes"
-      notify "$mp is OFFLINE on $(hostname -s); local folder locked, retrying every 5 minutes"
+      notify down "$mp is offline; its local folder is locked so nothing fills the disk. Apps using it are stopped until it is back. Retrying every 5 minutes."
     fi
     if [[ ${NAS_STOP_APPS_WHEN_DOWN:-yes} =~ ^(1|y|yes|true|on)$ ]]; then
       stop_dependents "$mp"

@@ -110,6 +110,25 @@ share so the *arr apps can hardlink instead of copy:
 
 Hardlinks over SMB depend on the NAS. If yours doesn't support them, the *arr apps fall back to copying.
 
+## Alerts (ntfy)
+
+Set `NOTIFY_URL` to an [ntfy](https://ntfy.sh) topic (the wizard suggests a random one and sends a test)
+and subscribe to it in the ntfy app. `nebula-monitor` checks every 15 minutes, and the NAS guard and UPS
+watcher report their own events. Each problem is sent **once when it starts and once when it clears**:
+
+| Alert | When |
+|---|---|
+| NAS share offline / back | the guard can't remount a share |
+| Disk nearly full | `/`, appdata or Docker's disk at `DISK_WARN_PERCENT` (90%) |
+| App crashing / unhealthy | a container keeps restarting (3+ times in 15 min) or fails its health check |
+| No backup | no successful backup for 48 hours |
+| Certificate expiring | under 14 days left (it should renew at 30) |
+| Disk failing | SMART says a disk is failing |
+| UPS | on battery, low battery, back on mains, shutting down |
+| Reboot needed | security updates installed a new kernel |
+
+Send a test any time with `sudo nebula-notify "Test" "Hello"`, or see the checks with `sudo nebula-monitor -v`.
+
 ## Layout on the server
 
 ```

@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# nebula-notify – send an alert to your phone through ntfy (NOTIFY_URL in /etc/nebula/nebula.conf).
+#
+#   nebula-notify [-p min|low|default|high|urgent] [-t tag,tag] "Title" "Message"
+#
+# Titles are prefixed with the server name. Does nothing (exit 0) when NOTIFY_URL is empty,
+# so callers never have to check. Tags become emoji in the ntfy app (warning, white_check_mark, ...).
+set -uo pipefail
+CONF=${NEBULA_CONF:-/etc/nebula/nebula.conf}
+prio=default tags=""
+while getopts "p:t:" o; do
+  case $o in p) prio=$OPTARG ;; t) tags=$OPTARG ;; *) ;; esac
+done
+shift $((OPTIND - 1))
+title=${1:-nebula}; msg=${2:-$title}
+
+# shellcheck disable=SC1090
+[[ -r $CONF ]] && source "$CONF"
+[[ -n ${NOTIFY_URL:-} ]] || exit 0
+host="$(hostname -s)"
+args=(-fsS -m 15 -H "Title: $host: $title" -H "Priority: $prio")
+[[ -n $tags ]] && args+=(-H "Tags: $tags")
+[[ -n ${NOTIFY_TOKEN:-} ]] && args+=(-H "Authorization: Bearer $NOTIFY_TOKEN")
+if ! curl "${args[@]}" --data-binary "$msg" "$NOTIFY_URL" >/dev/null 2>&1; then
+  logger -t nebula-notify -- "could not reach $NOTIFY_URL: $title – $msg" 2>/dev/null
+  exit 1
+fi

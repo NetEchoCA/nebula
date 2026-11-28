@@ -23,7 +23,7 @@ WIZARD_VARS=(
   OPENVPN_USER OPENVPN_PASSWORD SERVER_COUNTRIES
   USENET_HOST USENET_PORT USENET_SSL USENET_USERNAME USENET_PASSWORD USENET_CONNECTIONS
   NZBGEEK_API_KEY PROWLARR_INDEXERS
-  NPM_EMAIL NPM_PASSWORD DOCKERMGR_WEB_USER DOCKERMGR_WEB_PASSWORD SERVER_LABEL BASE_DOMAIN DOMAIN CLOUDFLARE_DNS_API_TOKEN DOCKERMGR_WEB DOCKERMGR_WEB_REPO DOCKERMGR_WEB_TOKEN
+  NOTIFY_URL NOTIFY_TOKEN NPM_EMAIL NPM_PASSWORD DOCKERMGR_WEB_USER DOCKERMGR_WEB_PASSWORD SERVER_LABEL BASE_DOMAIN DOMAIN CLOUDFLARE_DNS_API_TOKEN DOCKERMGR_WEB DOCKERMGR_WEB_REPO DOCKERMGR_WEB_TOKEN
   TAILSCALE TS_AUTHKEY TS_ADVERTISE_ROUTES TS_API_KEY TS_SSH
 )
 
@@ -371,6 +371,31 @@ run_wizard() {
       ask_secret TS_API_KEY "Tailscale API access token to approve the route automatically (blank = approve in admin console)"
     fi
     ask_yn TS_SSH "Enable Tailscale SSH?"
+  fi
+
+  printf '\n%s-- Alerts --%s\n' "$C_BOLD" "$C_RESET" >/dev/tty
+  info "ntfy can push this server's alerts to your phone: NAS offline, disk filling up, an app crashing,"
+  info "failed backups, certificate expiry, failing disks, UPS on battery, reboot needed."
+  local want_alerts=yes
+  [[ -f $NEBULA_CONF && -z ${NOTIFY_URL:-} ]] && want_alerts=no
+  ask_yn want_alerts "Send alerts with ntfy?"
+  if [[ $want_alerts == yes ]]; then
+    local topic_default="${NOTIFY_URL:-https://ntfy.sh/nebula-$(hostname -s | tr '[:upper:]' '[:lower:]')-$(openssl rand -hex 4)}"
+    tprintf '  On ntfy.sh anyone who knows a topic name can read it, so keep the random part.\n'
+    tprintf '  Self-hosted ntfy? Use its address instead, e.g. https://ntfy.example.com/alerts\n'
+    ask NOTIFY_URL "ntfy topic URL" "$topic_default"
+    [[ $NOTIFY_URL == https://ntfy.sh/* ]] || ask_secret NOTIFY_TOKEN "Access token for that server (blank = none)"
+    tprintf '  In the ntfy app: + (subscribe) -> topic %s%s%s' "$C_BOLD" "${NOTIFY_URL##*/}" "$C_RESET"
+    [[ $NOTIFY_URL == https://ntfy.sh/* ]] || tprintf ', server %s' "${NOTIFY_URL%/*}"
+    tprintf '\n'
+    if curl -fsS -m 10 -H "Title: $(hostname -s): nebula setup" -H "Tags: wave" \
+         ${NOTIFY_TOKEN:+-H "Authorization: Bearer $NOTIFY_TOKEN"} -d "Test alert – if you see this, alerts work." "$NOTIFY_URL" >/dev/null 2>&1; then
+      ok "Test alert sent – check your phone"
+    else
+      warn "Couldn't send a test alert to $NOTIFY_URL (no internet yet, or a typo) – setup will try again"
+    fi
+  else
+    NOTIFY_URL=""
   fi
 
   printf '\n%s-- dockermgr-web --%s\n' "$C_BOLD" "$C_RESET" >/dev/tty

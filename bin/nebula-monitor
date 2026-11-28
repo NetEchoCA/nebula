@@ -1,0 +1,131 @@
+#!/usr/bin/env bash
+# nebula-monitor – the 15-minute health check behind your ntfy alerts.
+#
+# Each problem is reported once when it starts and once when it clears (state in
+# /var/lib/nebula/alerts), so nothing repeats every 15 minutes. NAS outages are
+# reported by nebula-mount-guard and UPS events by NUT, not here.
+#
+#   nebula-monitor        run the checks (the timer does this)
+#   nebula-monitor -v     also print every check's result
+set -uo pipefail
+CONF=${NEBULA_CONF:-/etc/nebula/nebula.conf}
+STATE=${NEBULA_ALERTS:-/var/lib/nebula/alerts}
+VERBOSE=0; [[ ${1:-} == -v ]] && VERBOSE=1
+mkdir -p "$STATE"
+exec 9>"$STATE/.lock"; flock -n 9 || exit 0
+# shellcheck disable=SC1090
+[[ -r $CONF ]] && source "$CONF"
+NOTIFY=${NEBULA_NOTIFY:-/usr/local/sbin/nebula-notify}
+
+say() { ((VERBOSE)) && printf '%-8s %s\n' "$1" "$2"; return 0; }
+# problem KEY "Title" "Message" [priority]  – alert once while the problem lasts
+problem() {
+  local key=$1 f="$STATE/$1"
+  say PROBLEM "$2: $3"
+  [[ -e $f ]] && return 0
+  printf '%s\n' "$2" >"$f"
+  logger -t nebula-monitor -- "$2: $3" 2>/dev/null
+  "$NOTIFY" -p "${4:-high}" -t warning "$2" "$3" || true
+}
+# fine KEY "Message" – send "resolved" if the problem had been reported
+fine() {
+  local key=$1 f="$STATE/$1"
+  say OK "$2"
+  [[ -e $f ]] || return 0
+  local title; title="$(cat "$f")"; rm -f "$f"
+  logger -t nebula-monitor -- "resolved: $title" 2>/dev/null
+  "$NOTIFY" -p low -t white_check_mark "Resolved: $title" "$2" || true
+}
+
+# ---- disk space -------------------------------------------------------------
+warn_pct=${DISK_WARN_PERCENT:-90}
+seen=" "
+for path in / "${APPDATA:-${NEBULA_HOME:-/opt/nebula}/appdata}" /var/lib/docker; do
+  [[ -e $path ]] || continue
+  read -r mnt pct avail < <(df --output=target,pcent,avail -h "$path" | tail -1 | tr -d '%')
+  [[ $seen == *" $mnt "* ]] && continue; seen+="$mnt "
+  key="disk-$(systemd-escape -p "$mnt")"
+  if ((pct >= warn_pct)); then
+    problem "$key" "Disk $mnt is ${pct}% full" "Only $avail left on $mnt. Check: sudo nebula doctor / sudo du -xh --max-depth=2 $mnt | sort -h | tail"
+  elif ((pct < warn_pct - 3)); then
+    fine "$key" "Disk $mnt back to ${pct}% ($avail free)"
+  fi
+done
+
+# ---- containers: crash loops and failed health checks ------------------------
+if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
+  counts="$STATE/.restart-counts"; touch "$counts"
+  new_counts=""
+  stopped_by_guard=" $(tr '\n' ' ' </var/lib/nebula/guard-stopped 2>/dev/null) "
+  while IFS='|' read -r name status health restarts; do
+    [[ -n $name ]] || continue
+    prev="$(awk -v n="$name" '$1==n {print $2}' "$counts")"
+    new_counts+="$name ${restarts:-0}"$'\n'
+    key="container-$name"
+    if [[ $stopped_by_guard == *" $name "* ]]; then continue; fi
+    if [[ $status == restarting ]]; then
+      problem "$key" "$name keeps crashing" "It is restarting over and over. Its log: sudo nebula logs $name --tail 50"
+    elif [[ $health == unhealthy ]]; then
+      problem "$key" "$name is unhealthy" "Its health check is failing. Its log: sudo nebula logs $name --tail 50"
+    elif [[ -n $prev ]] && ((restarts - prev >= 3)); then
+      problem "$key" "$name restarted $((restarts - prev)) times" "In the last 15 minutes. Its log: sudo nebula logs $name --tail 50"
+    elif [[ $status == running ]]; then
+      fine "$key" "$name is running normally again"
+    fi
+  done < <(docker ps -aq | xargs -r docker inspect -f '{{.Name}}|{{.State.Status}}|{{if .State.Health}}{{.State.Health.Status}}{{end}}|{{.RestartCount}}' 2>/dev/null | sed 's#^/##')
+  printf '%s' "$new_counts" >"$counts"
+fi
+
+# ---- backups ------------------------------------------------------------------
+if [[ ${BACKUP:-no} =~ ^(1|y|yes|true|on)$ ]]; then
+  last=/var/lib/nebula/backup-last-success
+  since=/var/lib/nebula/installed
+  ref=$last; [[ -e $ref ]] || ref=$since
+  if [[ -e $ref ]]; then
+    age_h=$(( ($(date +%s) - $(stat -c %Y "$ref")) / 3600 ))
+    if ((age_h >= 48)); then
+      problem backup-stale "No backup for ${age_h} hours" "The nightly backup hasn't succeeded since $(date -d "@$(stat -c %Y "$ref")" '+%a %b %d %H:%M'). Check: sudo nebula backup status"
+    else
+      fine backup-stale "Backups are running again (last: $(date -d "@$(stat -c %Y "$ref")" '+%a %H:%M'))"
+    fi
+  fi
+fi
+
+# ---- HTTPS certificate ----------------------------------------------------------
+domain="${DOMAIN:-}"
+[[ -z $domain && -n ${SERVER_LABEL:-} ]] && domain="$SERVER_LABEL.${BASE_DOMAIN:-netecho.ca}"
+if [[ -n $domain && -n ${CLOUDFLARE_DNS_API_TOKEN:-} && " ${APPS:-} " == *" npm "* ]]; then
+  end="$(timeout 10 openssl s_client -connect 127.0.0.1:443 -servername "home.$domain" </dev/null 2>/dev/null \
+          | openssl x509 -noout -enddate 2>/dev/null | cut -d= -f2)"
+  if [[ -n $end ]]; then
+    days=$(( ($(date -d "$end" +%s) - $(date +%s)) / 86400 ))
+    if ((days < 14)); then
+      problem cert "Certificate expires in $days days" "*.$domain should renew automatically 30 days before expiry. Check Nginx Proxy Manager > SSL Certificates."
+    else
+      fine cert "Certificate for *.$domain renewed ($days days left)"
+    fi
+  fi
+fi
+
+# ---- disk health (SMART) ----------------------------------------------------------
+if command -v smartctl >/dev/null 2>&1; then
+  while read -r dev _; do
+    [[ $dev == /dev/* ]] || continue
+    out="$(smartctl -H "$dev" 2>/dev/null)"
+    key="smart-$(basename "$dev")"
+    if grep -qiE 'FAILED|FAILING' <<<"$out"; then
+      problem "$key" "Disk $dev is failing (SMART)" "$(grep -iE 'result|status' <<<"$out" | head -2 | tr -s ' ')  Back up and replace it soon." urgent
+    elif grep -qiE 'PASSED|: OK' <<<"$out"; then
+      fine "$key" "Disk $dev health OK"
+    fi
+  done < <(smartctl --scan 2>/dev/null)
+fi
+
+# ---- reboot needed after updates ------------------------------------------------------
+newest="$(find /boot -maxdepth 1 -name 'vmlinuz-*' 2>/dev/null | sed 's#.*/vmlinuz-##' | sort -V | tail -1)"
+if [[ -n $newest && $newest != "$(uname -r)" ]] || [[ -e /var/run/reboot-required ]]; then
+  problem reboot "Reboot needed" "Security updates installed a new kernel (${newest:-?}); it is used after: sudo reboot" low
+else
+  fine reboot "Running the latest kernel"
+fi
+exit 0

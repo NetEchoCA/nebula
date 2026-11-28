@@ -1,0 +1,8 @@
+[Unit]
+Description=Nebula health check (disk, containers, backups, certificate, SMART, reboot)
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/nebula-monitor
+Nice=10

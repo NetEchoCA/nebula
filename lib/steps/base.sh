@@ -67,8 +67,17 @@ EOF
   for h in nebula-cleanup nebula-notify nebula-monitor nebula-backup; do
     [[ -f $NEBULA_SRC/bin/$h ]] && ln -sf "$NEBULA_SRC/bin/$h" "/usr/local/sbin/$h"
   done
-  install -m 644 "$NEBULA_SRC/systemd/nebula-cleanup.service" "$NEBULA_SRC/systemd/nebula-cleanup.timer" /etc/systemd/system/
+  install -m 644 "$NEBULA_SRC/systemd/nebula-cleanup.service" "$NEBULA_SRC/systemd/nebula-cleanup.timer" \
+    "$NEBULA_SRC/systemd/nebula-monitor.service" "$NEBULA_SRC/systemd/nebula-monitor.timer" /etc/systemd/system/
   systemctl daemon-reload
-  systemctl enable --now nebula-cleanup.timer >/dev/null 2>&1
-  ok "Weekly cleanup scheduled (unused Docker images, apt cache, old logs)"
+  systemctl enable --now nebula-cleanup.timer nebula-monitor.timer >/dev/null 2>&1
+  [[ -e $NEBULA_STATE/installed ]] || touch "$NEBULA_STATE/installed"
+  ok "Weekly cleanup and the 15-minute health check scheduled"
+  if [[ -n ${NOTIFY_URL:-} ]]; then
+    if /usr/local/sbin/nebula-notify -t rocket "nebula setup" "Alerts from this server will arrive here."; then
+      ok "Test alert sent to $NOTIFY_URL"
+    else
+      warn "Could not send to $NOTIFY_URL – check the address (and NOTIFY_TOKEN for a protected server)"
+    fi
+  fi
 }

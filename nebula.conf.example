@@ -54,7 +54,15 @@ SMB_CREDENTIALS_FILE=""            # blank = /home/$ADMIN_USER/.smbcredentials
 # re-checks every 5 minutes and remounts. With "yes", containers that use a
 # share are also stopped while it is down and started again when it is back.
 NAS_STOP_APPS_WHEN_DOWN="yes"
-NOTIFY_URL=""                      # optional: POST a message on NAS down/up, e.g. https://ntfy.sh/my-topic
+
+# ---- Alerts (ntfy) ----------------------------------------------------------
+# Phone alerts for: NAS share offline/back, disk nearly full, an app crashing
+# or unhealthy, failed/missing backups, certificate expiry, failing disks
+# (SMART), UPS on battery, reboot needed. Each problem is sent once when it
+# starts and once when it clears. Subscribe to the topic in the ntfy app.
+NOTIFY_URL=""                      # e.g. https://ntfy.sh/nebula-alerts-k3x9q2 (blank = no alerts)
+NOTIFY_TOKEN=""                    # only for a protected/self-hosted ntfy server
+DISK_WARN_PERCENT="90"
 
 # ---- Storage layout ---------------------------------------------------------
 # MEDIA_ROOT is mounted into the media apps as /data. Downloads and library
