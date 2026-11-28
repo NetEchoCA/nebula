@@ -384,6 +384,8 @@ def compose_env() -> dict[str, str]:
         "APP_USERNAME": app_user(),
         "APP_PASSWORD": app_password(),
         "APP_EMAIL": app_email(),
+        "NPM_EMAIL": npm_email(),
+        "NPM_PASSWORD": npm_password(),
         "IMMICH_VERSION": env("IMMICH_VERSION", "v2"),
         "IMMICH_DB_PASSWORD": S.get("IMMICH_DB_PASSWORD"),
         "HOMEPAGE_ALLOWED_HOSTS": allowed_hosts(),
@@ -1078,24 +1080,52 @@ def wire_immich() -> None:
 
 
 # --------------------------------------------------------------------------- Nginx Proxy Manager
+def npm_email() -> str:
+    return env("NPM_EMAIL") or app_email()
+
+
+def npm_password() -> str:
+    return env("NPM_PASSWORD") or app_password()
+
+
 def npm_token() -> str:
+    """Log in to NPM and make sure its admin uses NPM_EMAIL / NPM_PASSWORD.
+
+    Tries the wanted login first, then the last login nebula set, the shared app login
+    and NPM's factory default; whichever works is then changed to the wanted one, so
+    editing the NPM login in nebula.conf and re-running just works."""
     base = local_url("npm") + "/api"
-    for ident, secret in ((app_email(), app_password()), ("admin@example.com", "changeme")):
-        st, body = http("POST", base + "/tokens", json_body={"identity": ident, "secret": secret})
-        if st == 200 and isinstance(body, dict) and body.get("token"):
-            if ident == "admin@example.com":
-                hdr = {"Authorization": f"Bearer {body['token']}"}
-                _, me = http("GET", base + "/users/me", headers=hdr)
-                uid = (me or {}).get("id", 1) if isinstance(me, dict) else 1
-                http("PUT", f"{base}/users/{uid}", headers=hdr, json_body={
-                    "name": app_user(), "nickname": app_user(), "email": app_email(),
-                    "roles": ["admin"], "is_disabled": False})
-                st2, _ = http("PUT", f"{base}/users/{uid}/auth", headers=hdr, json_body={
-                    "type": "password", "current": "changeme", "secret": app_password()})
-                if st2 == 200:
-                    ok(f"npm: default admin replaced with {app_email()}")
-                return npm_token_login(app_email(), app_password()) or body["token"]
-            return body["token"]
+    want = (npm_email(), npm_password())
+    candidates = [want, (S.get("NPM_LOGIN_EMAIL"), S.get("NPM_LOGIN_PASSWORD")),
+                  (app_email(), app_password()), ("admin@example.com", "changeme")]
+    seen = set()
+    for ident, secret in candidates:
+        if not ident or not secret or (ident, secret) in seen:
+            continue
+        seen.add((ident, secret))
+        token = npm_token_login(ident, secret)
+        if not token:
+            continue
+        if (ident, secret) == want:
+            S.set("NPM_LOGIN_EMAIL", want[0])
+            S.set("NPM_LOGIN_PASSWORD", want[1])
+            return token
+        hdr = {"Authorization": f"Bearer {token}"}
+        _, me = http("GET", base + "/users/me", headers=hdr)
+        me = me if isinstance(me, dict) else {}
+        uid = me.get("id", 1)
+        st1, r1 = http("PUT", f"{base}/users/{uid}", headers=hdr, json_body={
+            "name": me.get("name") or app_user(), "nickname": me.get("nickname") or app_user(),
+            "email": want[0], "roles": ["admin"], "is_disabled": False})
+        st2, r2 = http("PUT", f"{base}/users/{uid}/auth", headers=hdr, json_body={
+            "type": "password", "current": secret, "secret": want[1]})
+        if st1 == 200 and st2 in (200, 201):
+            ok(f"npm: admin login changed from {ident} to {want[0]}")
+            S.set("NPM_LOGIN_EMAIL", want[0])
+            S.set("NPM_LOGIN_PASSWORD", want[1])
+            return npm_token_login(*want) or token
+        warn(f"npm: logged in as {ident} but could not change the login ({st1}/{st2}): {str(r2 or r1)[:150]}")
+        return token
     return ""
 
 
@@ -1167,8 +1197,8 @@ def wire_npm() -> None:
         return
     token = npm_token()
     if not token:
-        return warn("npm: could not log in (neither your APP_EMAIL/APP_PASSWORD nor the defaults worked)")
-    ok(f"npm: logged in as {app_email()}")
+        return warn("npm: could not log in with NPM_EMAIL/NPM_PASSWORD, the app login or NPM's defaults")
+    ok(f"npm: admin login is {npm_email()}")
     domain = env("DOMAIN")
     if not domain or not truthy(env("NPM_CREATE_PROXY_HOSTS", "yes")):
         return
@@ -1186,7 +1216,7 @@ def wire_npm() -> None:
             info(f"npm: requesting Let's Encrypt certificate for {wildcard} (can take a few minutes)...")
             st, c = http("POST", base + "/nginx/certificates", headers=hdr, timeout=600, json_body={
                 "provider": "letsencrypt", "nice_name": wildcard, "domain_names": [wildcard, domain],
-                "meta": {"letsencrypt_email": app_email(), "letsencrypt_agree": True, "dns_challenge": True,
+                "meta": {"letsencrypt_email": env("APP_EMAIL") or npm_email(), "letsencrypt_agree": True, "dns_challenge": True,
                          "dns_provider": "cloudflare", "propagation_seconds": 30,
                          "dns_provider_credentials": f"dns_cloudflare_api_token = {env('CLOUDFLARE_DNS_API_TOKEN')}"}})
             if st in (200, 201) and isinstance(c, dict):
@@ -1277,7 +1307,7 @@ def homepage_widget(app: str) -> dict | None:
         k = S.get("IMMICH_API_KEY")
         return {"type": "immich", "url": url, "key": k, "version": 2} if k else None
     if app == "npm":
-        return {"type": "npm", "url": url, "username": app_email(), "password": app_password()}
+        return {"type": "npm", "url": url, "username": npm_email(), "password": npm_password()}
     return None
 
 
@@ -1372,7 +1402,7 @@ def cmd_summary() -> None:
         print(f"  {name:<{width}}  {url}")
     print()
     print(_c("1", "Login for every app:"), f"user '{app_user()}'",
-          "(NPM/Immich: " + app_email() + ")",
+          f"(Immich: {app_email()}, NPM: {npm_email()}" + (" with its own password" if env("NPM_PASSWORD") else "") + ")",
           "password from APP_PASSWORD" if env("APP_PASSWORD") else "password: run `nebula secrets`")
     if truthy(env("TAILSCALE", "no")) and shutil.which("tailscale"):
         r = subprocess.run(["tailscale", "status", "--self", "--peers=false"], capture_output=True, text=True)

@@ -6,8 +6,8 @@ services:
     environment:
       - TZ=${TZ}
       - DISABLE_IPV6=true
-      - INITIAL_ADMIN_EMAIL=${APP_EMAIL}
-      - INITIAL_ADMIN_PASSWORD=${APP_PASSWORD}
+      - INITIAL_ADMIN_EMAIL=${NPM_EMAIL}
+      - INITIAL_ADMIN_PASSWORD=${NPM_PASSWORD}
     volumes:
       - ${APPDATA}/npm/data:/data
       - ${APPDATA}/npm/letsencrypt:/etc/letsencrypt

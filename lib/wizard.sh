@@ -21,7 +21,7 @@ WIZARD_VARS=(
   OPENVPN_USER OPENVPN_PASSWORD SERVER_COUNTRIES
   USENET_HOST USENET_PORT USENET_SSL USENET_USERNAME USENET_PASSWORD USENET_CONNECTIONS
   NZBGEEK_API_KEY PROWLARR_INDEXERS
-  SERVER_LABEL BASE_DOMAIN DOMAIN CLOUDFLARE_DNS_API_TOKEN DOCKERMGR_WEB DOCKERMGR_WEB_REPO DOCKERMGR_WEB_TOKEN
+  NPM_EMAIL NPM_PASSWORD SERVER_LABEL BASE_DOMAIN DOMAIN CLOUDFLARE_DNS_API_TOKEN DOCKERMGR_WEB DOCKERMGR_WEB_REPO DOCKERMGR_WEB_TOKEN
   TAILSCALE TS_AUTHKEY TS_ADVERTISE_ROUTES TS_API_KEY TS_SSH
 )
 
@@ -149,7 +149,19 @@ run_wizard() {
   fi
 
   if app_enabled npm; then
-    printf '\n%s-- Web addresses (Nginx Proxy Manager + Let'"'"'s Encrypt) --%s\n' "$C_BOLD" "$C_RESET" >/dev/tty
+    printf '\n%s-- Nginx Proxy Manager --%s\n' "$C_BOLD" "$C_RESET" >/dev/tty
+    info "NPM's admin page (http://<server>:81) logs in with an email address and a password."
+    ask NPM_EMAIL "NPM login email (blank = ${APP_EMAIL:-the app email})"
+    while true; do
+      ask_secret NPM_PASSWORD "NPM login password, 8+ characters (blank = the app password)"
+      [[ -z $NPM_PASSWORD || ${#NPM_PASSWORD} -ge 8 ]] && [[ $NPM_PASSWORD != *"'"* ]] && break
+      warn "NPM needs at least 8 characters (and no single quotes)."; NPM_PASSWORD=""
+    done
+    if [[ -z $NPM_EMAIL && -z $APP_EMAIL ]]; then
+      while [[ -z $NPM_EMAIL ]]; do ask NPM_EMAIL "NPM login email (required)"; done
+    fi
+
+    printf '\n%s-- Web addresses (Let'"'"'s Encrypt) --%s\n' "$C_BOLD" "$C_RESET" >/dev/tty
     info "Apps can get addresses like https://home.<name>.${BASE_DOMAIN:-netecho.ca} with a real certificate."
     [[ -n ${SERVER_LABEL:-} ]] || SERVER_LABEL="$(hostname -s | tr '[:upper:]' '[:lower:]')"
     ask SERVER_LABEL "Name for this server, the * in home.*.${BASE_DOMAIN:-netecho.ca} (blank = skip)"
@@ -165,7 +177,7 @@ run_wizard() {
       info "Homepage: https://home.$SERVER_LABEL.$BASE_DOMAIN   Sonarr: https://sonarr.$SERVER_LABEL.$BASE_DOMAIN  ..."
       [[ -z ${CLOUDFLARE_DNS_API_TOKEN:-} ]] && cloudflare_token_help
       ask_secret CLOUDFLARE_DNS_API_TOKEN "Cloudflare API token (blank = plain http, no certificate)"
-      while [[ -n $CLOUDFLARE_DNS_API_TOKEN && -z $APP_EMAIL ]]; do
+      while [[ -n $CLOUDFLARE_DNS_API_TOKEN && -z $APP_EMAIL && -z $NPM_EMAIL ]]; do
         ask APP_EMAIL "Email for Let's Encrypt expiry notices (also the NPM login)"
       done
     fi
@@ -233,8 +245,10 @@ validate_config() {
     [[ " ${ALL_APPS[*]} " == *" $a "* ]] || errs+=("Unknown app in APPS: $a")
   done
   [[ ${APP_PASSWORD:-} == *"'"* ]] && errs+=("APP_PASSWORD must not contain single quotes")
+  [[ ${NPM_PASSWORD:-} == *"'"* ]] && errs+=("NPM_PASSWORD must not contain single quotes")
+  if [[ -n ${NPM_PASSWORD:-} && ${#NPM_PASSWORD} -lt 8 ]]; then errs+=("NPM_PASSWORD must be at least 8 characters"); fi
   if [[ -n ${NAS_SHARES:-} && -z ${NAS_HOST:-} ]]; then errs+=("NAS_SHARES is set but NAS_HOST is empty"); fi
-  if [[ -n ${CLOUDFLARE_DNS_API_TOKEN:-} && -n ${DOMAIN:-} && -z ${APP_EMAIL:-} ]] && app_enabled npm; then
+  if [[ -n ${CLOUDFLARE_DNS_API_TOKEN:-} && -n ${DOMAIN:-} && -z ${APP_EMAIL:-} && -z ${NPM_EMAIL:-} ]] && app_enabled npm; then
     errs+=("APP_EMAIL is required for the Let's Encrypt certificate (it's the expiry-notice contact)")
   fi
   if is_yes "${QBIT_VPN:-no}" && [[ -z ${VPN_SERVICE_PROVIDER:-} ]]; then errs+=("QBIT_VPN=yes needs VPN_SERVICE_PROVIDER"); fi

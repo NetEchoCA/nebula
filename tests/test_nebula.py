@@ -402,7 +402,85 @@ class FakeCloudflare(BaseHTTPRequestHandler):
         self._send(200, {"success": True, "result": rec})
 
 
+class FakeNPM(BaseHTTPRequestHandler):
+    state: dict = {}
+
+    def log_message(self, *a):
+        pass
+
+    def _send(self, code, body):
+        raw = json.dumps(body).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def _body(self):
+        return json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"null")
+
+    def _authed(self):
+        return self.headers.get("Authorization") == "Bearer tok"
+
+    def do_POST(self):
+        b = self._body()
+        u = self.state["user"]
+        if self.path == "/api/tokens":
+            if (b["identity"], b["secret"]) == (u["email"], u["password"]):
+                return self._send(200, {"token": "tok"})
+            return self._send(401, {"error": "bad"})
+        self._send(404, {})
+
+    def do_GET(self):
+        if self.path == "/api/users/me" and self._authed():
+            return self._send(200, {"id": 1, "name": "Admin", "nickname": "Admin", "email": self.state["user"]["email"]})
+        self._send(404, {})
+
+    def do_PUT(self):
+        b = self._body()
+        u = self.state["user"]
+        if not self._authed():
+            return self._send(401, {})
+        if self.path == "/api/users/1":
+            u["email"] = b["email"]
+            return self._send(200, b)
+        if self.path == "/api/users/1/auth":
+            if b["current"] != u["password"]:
+                return self._send(400, {"error": "wrong current"})
+            u["password"] = b["secret"]
+            return self._send(200, True)
+        self._send(404, {})
+
+
 class WireTests(EngineTest):
+    def test_npm_login_set_and_rotated(self):
+        srv = HTTPServer(("127.0.0.1", 0), FakeNPM)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            FakeNPM.state = {"user": {"email": "admin@example.com", "password": "changeme"}}
+            port = srv.server_address[1]
+            # 1st run: factory default -> own login
+            n = load_engine(self.tmp, NPM_EMAIL="npm@example.com", NPM_PASSWORD="first-pass")
+            n.CATALOG["npm"]["port"] = port
+            self.assertEqual(n.npm_token(), "tok")
+            self.assertEqual(FakeNPM.state["user"], {"email": "npm@example.com", "password": "first-pass"})
+            # 2nd run: unchanged, logs straight in
+            self.assertEqual(n.npm_token(), "tok")
+            # password changed in nebula.conf: old login is remembered and updated
+            n = load_engine(self.tmp, NPM_EMAIL="npm@example.com", NPM_PASSWORD="second-pass")
+            n.CATALOG["npm"]["port"] = port
+            self.assertEqual(n.npm_token(), "tok")
+            self.assertEqual(FakeNPM.state["user"]["password"], "second-pass")
+            self.assertEqual(n.S.get("NPM_LOGIN_PASSWORD"), "second-pass")
+            self.assertEqual(n.WARNINGS, [])
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_npm_defaults_to_app_login(self):
+        n = load_engine(self.tmp)
+        self.assertEqual((n.npm_email(), n.npm_password()), ("me@example.com", "s3cret-Pass"))
+
     def test_cloudflare_record_create_noop_update(self):
         srv = HTTPServer(("127.0.0.1", 0), FakeCloudflare)
         threading.Thread(target=srv.serve_forever, daemon=True).start()

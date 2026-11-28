@@ -121,6 +121,10 @@ DOMAIN=""                          # blank = SERVER_LABEL.BASE_DOMAIN; set to us
 CLOUDFLARE_DNS_API_TOKEN=""
 CLOUDFLARE_CREATE_DNS="yes"        # create/update *.DOMAIN → this server's LAN IP (DNS only)
 NPM_CREATE_PROXY_HOSTS="yes"
+# Nginx Proxy Manager admin login (http://<server>:81). Blank = APP_EMAIL / APP_PASSWORD.
+# Change them here and re-run `nebula deploy`: nebula updates the existing login.
+NPM_EMAIL=""
+NPM_PASSWORD=""                    # at least 8 characters
 
 # ---- Tailscale ----------------------------------------------------------------
 # Installs Tailscale on the host. Optionally the server can also be a subnet
