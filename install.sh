@@ -4,6 +4,8 @@
 #   install.sh [--config FILE|URL] [--reconfigure] [--non-interactive]
 #              [--only step,step] [--skip step,step] [--adopt]
 #
+#   --preset FILE  KEY=VALUE defaults for the wizard (e.g. an offsite URL with its password);
+#                  the file is deleted once read
 #   --adopt   bring an existing (non-nebula) Docker server up to date: guard, backups,
 #             alerts, UPS, cleanup, doctor – its apps, users, Docker and network stay as they are
 #
@@ -21,7 +23,7 @@ source "$NEBULA_SRC/lib/adopt.sh"
 
 ALL_STEPS=(base network users tailscale nas ups docker stack dockermgr backup)
 ADOPT_STEPS=(base nas ups dockermgr backup)
-ONLY="" SKIP="" CONFIG_SRC="" RECONFIGURE=0 ADOPT=0
+ONLY="" SKIP="" CONFIG_SRC="" RECONFIGURE=0 ADOPT=0 PRESET=""
 
 usage() { sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
 
@@ -30,6 +32,7 @@ while [[ $# -gt 0 ]]; do
     --config) CONFIG_SRC=${2:?--config needs a file or URL}; shift 2 ;;
     --reconfigure) RECONFIGURE=1; shift ;;
     --adopt) ADOPT=1; shift ;;
+    --preset) PRESET=${2:?--preset needs a file}; shift 2 ;;
     --non-interactive|-y) NONINTERACTIVE=1; shift ;;
     --only) ONLY=${2:?}; shift 2 ;;
     --skip) SKIP=${2:?}; shift 2 ;;
@@ -68,7 +71,12 @@ if [[ -n $CONFIG_SRC ]]; then
   ok "Using config from $CONFIG_SRC"
 elif [[ ! -f $NEBULA_CONF || $RECONFIGURE == 1 || ($ADOPT == 1 && ! -f $NEBULA_CONF) ]]; then
   have_tty || die "No $NEBULA_CONF and no terminal for the wizard. Use --config FILE|URL."
+  if [[ -n $PRESET ]]; then
+    [[ -r $PRESET ]] || die "Can't read --preset $PRESET"
+    export NEBULA_PRESET="$PRESET"
+  fi
   if ((ADOPT)); then wizard_adopt; else run_wizard; fi
+  [[ -n $PRESET ]] && rm -f "$PRESET"
 fi
 load_config
 validate_config

@@ -74,6 +74,8 @@ wizard_adopt() {
   info "nebula leaves the apps, users, Docker, Tailscale and network setup as they are."
   # shellcheck disable=SC1090,SC1091
   if [[ -f $NEBULA_CONF ]]; then source "$NEBULA_CONF"; else source "$NEBULA_SRC/nebula.conf.example"; fi
+  # shellcheck disable=SC1090
+  [[ -n ${NEBULA_PRESET:-} && -r $NEBULA_PRESET ]] && source "$NEBULA_PRESET"
   local keep_backup_pw=${BACKUP_PASSWORD:-} keep_secondary=${BACKUP_SECONDARY:-} keep_notify=${NOTIFY_URL:-}
   adopt_detect
 
@@ -116,7 +118,14 @@ wizard_adopt() {
       have_tty || break
     done
     BACKUP_SECONDARY=$keep_secondary
-    ask_secret BACKUP_SECONDARY "Offsite copy: restic repository URL (blank = none)"
+    if [[ -n $BACKUP_SECONDARY ]]; then
+      local shown=${BACKUP_SECONDARY/:\/\/*@/:\/\/***@}
+      info "Offsite copy: $shown (login filled in)"
+      local keep=yes; ask_yn keep "Keep this offsite copy?"
+      [[ $keep == yes ]] || BACKUP_SECONDARY=""
+    else
+      ask_secret BACKUP_SECONDARY "Offsite copy: restic repository URL (blank = none)"
+    fi
   fi
 
   NOTIFY_URL=$keep_notify
