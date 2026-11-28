@@ -14,6 +14,15 @@ SERVER_HOSTNAME=""                 # blank = keep the current hostname
 TIMEZONE="America/Toronto"
 EXTRA_PACKAGES=""                  # extra apt packages, e.g. "tmux ncdu"
 UNATTENDED_UPGRADES="yes"          # automatic Debian security updates
+JOURNAL_MAX_SIZE="500M"            # cap on system logs (journald)
+
+# ---- Network ----------------------------------------------------------------
+# A fixed IP keeps the app links, NAS mounts and Cloudflare records stable.
+# Applied at the next reboot. Pick an address outside the router's DHCP range.
+STATIC_IP="no"                     # the wizard suggests "yes"
+STATIC_ADDRESS=""                  # e.g. 192.168.1.20/24; blank = the current address
+STATIC_GATEWAY=""                  # blank = the current default gateway
+STATIC_DNS=""                      # space separated; blank = the gateway
 
 # ---- Users ------------------------------------------------------------------
 # The stack admin account nebula creates – you pick the name during setup. It

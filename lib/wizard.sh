@@ -15,7 +15,7 @@ declare -A APP_DESC=(
 )
 
 WIZARD_VARS=(
-  SERVER_HOSTNAME TIMEZONE ADMIN_USER ADMIN_PASSWORD_HASH SUDO_USERS SSH_GITHUB_KEYS
+  SERVER_HOSTNAME TIMEZONE STATIC_IP STATIC_ADDRESS STATIC_GATEWAY STATIC_DNS ADMIN_USER ADMIN_PASSWORD_HASH SUDO_USERS SSH_GITHUB_KEYS
   NAS_HOST NAS_SHARES SMB_USERNAME SMB_PASSWORD SMB_DOMAIN SMB_VERSION
   LIB_MOVIES LIB_TV LIB_MUSIC DL_TORRENTS DL_USENET
   MEDIA_ROOT PHOTOS_ROOT APPS APP_USERNAME APP_PASSWORD APP_EMAIL
@@ -213,6 +213,24 @@ run_wizard() {
   printf '\n%s-- Server --%s\n' "$C_BOLD" "$C_RESET" >/dev/tty
   ask SERVER_HOSTNAME "Hostname"
   ask TIMEZONE "Timezone (e.g. America/Toronto)"
+
+  local net_if net_cur net_gw
+  net_if="$(ip -4 route show default 2>/dev/null | awk '{for(i=1;i<NF;i++) if($i=="dev"){print $(i+1); exit}}')"
+  net_cur="$(ip -o -4 addr show dev "${net_if:-lo}" 2>/dev/null | awk '{print $4; exit}')"
+  net_gw="$(ip -4 route show default 2>/dev/null | awk '{for(i=1;i<NF;i++) if($i=="via"){print $(i+1); exit}}')"
+  [[ -f $NEBULA_CONF ]] || STATIC_IP=yes
+  ask_yn STATIC_IP "Give this server a fixed IP address? (recommended; now ${net_cur:-unknown} via DHCP)"
+  if [[ $STATIC_IP == yes ]]; then
+    while true; do
+      ask STATIC_ADDRESS "Fixed address with prefix" "${STATIC_ADDRESS:-$net_cur}"
+      ask STATIC_GATEWAY "Gateway (router)" "${STATIC_GATEWAY:-$net_gw}"
+      if python3 -c 'import ipaddress,sys; i=ipaddress.ip_interface(sys.argv[1]); g=ipaddress.ip_address(sys.argv[2]); sys.exit(0 if i.version==4 and g in i.network and g!=i.ip else 1)' "$STATIC_ADDRESS" "$STATIC_GATEWAY" 2>/dev/null; then break; fi
+      warn "Use the form 192.168.1.20/24, with the gateway inside that network."
+      STATIC_ADDRESS=""; have_tty || break
+    done
+    ask STATIC_DNS "DNS server(s), space separated" "${STATIC_DNS:-$STATIC_GATEWAY}"
+    info "Pick an address outside your router's DHCP range (or reserve it in the router). It takes effect at the next reboot."
+  fi
 
   printf '\n%s-- Users --%s\n' "$C_BOLD" "$C_RESET" >/dev/tty
   ask ADMIN_USER "Name of the admin account to create (owns the apps in ~/docker + NAS credentials)"

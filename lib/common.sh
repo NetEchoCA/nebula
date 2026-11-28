@@ -108,7 +108,10 @@ derive_config() {
   fi
   HOST_IP="$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<NF;i++) if($i=="src"){print $(i+1); exit}}')"
   HOST_IP="${HOST_IP:-127.0.0.1}"
+  # A fixed address from the config wins (it may only take effect after a reboot)
+  if [[ ${STATIC_IP:-no} =~ ^(1|y|yes|true|on)$ && -n ${STATIC_ADDRESS:-} ]]; then HOST_IP="${STATIC_ADDRESS%/*}"; fi
   HOST_CIDR="$(ip -o -4 addr show 2>/dev/null | awk -v ip="$HOST_IP" '{split($4,a,"/"); if (a[1]==ip) {print $4; exit}}')"
+  if [[ -z $HOST_CIDR && ${STATIC_IP:-no} =~ ^(1|y|yes|true|on)$ ]]; then HOST_CIDR="${STATIC_ADDRESS:-}"; fi
   HOST_NAME="$(hostname -s 2>/dev/null || hostname)"
   HOST_FQDN="$(hostname -f 2>/dev/null || echo "$HOST_NAME")"
   set +a

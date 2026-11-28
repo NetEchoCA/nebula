@@ -1,0 +1,10 @@
+[Unit]
+Description=Run nebula cleanup weekly
+
+[Timer]
+OnCalendar=Sun *-*-* 05:30:00
+RandomizedDelaySec=20min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

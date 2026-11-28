@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# nebula-cleanup – weekly housekeeping so a long-running server doesn't fill its disk.
+#   * unused Docker images, build cache and stopped one-off containers
+#   * the apt package cache and packages nothing needs any more
+#   * old system logs beyond the journald cap
+set -uo pipefail
+log() { logger -t nebula-cleanup -- "$*" 2>/dev/null; echo "$*"; }
+
+before=$(df --output=avail -B1 / | tail -1)
+if command -v docker >/dev/null 2>&1; then
+  # Images not used by any container (running or stopped) and older than a week;
+  # dockermgr-web's "Update" already removes the image it replaced.
+  docker image prune -af --filter "until=168h" >/dev/null 2>&1
+  docker builder prune -af --filter "until=168h" >/dev/null 2>&1
+  # one-off containers (docker run --rm leftovers etc.) that exited over a week ago,
+  # never the stack's own (they carry compose labels)
+  docker container prune -f --filter "until=168h" --filter "label!=com.docker.compose.project" >/dev/null 2>&1
+fi
+apt-get -qq autoremove -y >/dev/null 2>&1
+apt-get -qq clean >/dev/null 2>&1
+journalctl --vacuum-time=30d >/dev/null 2>&1
+after=$(df --output=avail -B1 / | tail -1)
+freed=$(( (after - before) / 1048576 ))
+((freed < 0)) && freed=0
+log "Cleanup done: ${freed} MB freed, $(df -h --output=avail / | tail -1 | tr -d ' ') free on /"

@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 sh_files=(deploy.sh)
-bash_files=(install.sh bin/nebula bin/nebula-mount-guard lib/common.sh lib/wizard.sh lib/steps/*.sh tests/test_wizard_nas.sh tests/fixtures/fake-smbclient)
+bash_files=(install.sh bin/nebula bin/nebula-mount-guard bin/nebula-cleanup lib/common.sh lib/wizard.sh lib/steps/*.sh tests/test_wizard_nas.sh tests/fixtures/fake-smbclient)
 for f in "${sh_files[@]}"; do sh -n "$f"; done
 for f in "${bash_files[@]}"; do bash -n "$f"; done
 echo "syntax ok"
