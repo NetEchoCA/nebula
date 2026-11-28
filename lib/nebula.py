@@ -1547,17 +1547,26 @@ def dockermgr_on() -> bool:
     return truthy(env("DOCKERMGR_WEB", "yes")) and bool(env("DOCKERMGR_WEB_REPO"))
 
 
+def dockermgr_user() -> str:
+    return env("DOCKERMGR_WEB_USER") or app_user()
+
+
+def dockermgr_password() -> str:
+    return env("DOCKERMGR_WEB_PASSWORD") or app_password()
+
+
 def cmd_dockermgr_login(path: str) -> None:
-    """Write a dockermgr-web --keep-login file: the app login as a pbkdf2_sha256 hash,
-    so its installer needs no password prompt."""
+    """Write a dockermgr-web --keep-login file: its first admin login as a pbkdf2_sha256
+    hash (the format dockermgr-web stores), so its installer needs no password prompt."""
+    pw = dockermgr_password()
     salt = os.urandom(16)
-    digest = hashlib.pbkdf2_hmac("sha256", app_password().encode(), salt, 600_000)
+    digest = hashlib.pbkdf2_hmac("sha256", pw.encode(), salt, 600_000)
     stored = f"pbkdf2_sha256$600000${base64.b64encode(salt).decode()}${base64.b64encode(digest).decode()}"
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as fh:
-        json.dump({"username": app_user(), "password_hash": stored}, fh)
-    if len(app_password()) < 10:
-        warn("dockermgr-web: your app password is under 10 characters; the page will ask for a longer one when you change it")
+        json.dump({"username": dockermgr_user(), "password_hash": stored}, fh)
+    if len(pw) < 10:
+        warn("dockermgr-web: its password is under 10 characters; the page will ask for a longer one when it's changed")
 
 
 def cmd_wire(only: list[str]) -> None:

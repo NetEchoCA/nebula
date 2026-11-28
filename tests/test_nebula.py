@@ -178,6 +178,18 @@ class DockermgrTests(EngineTest):
                          base64.b64decode(digest))
         self.assertEqual(oct(f.stat().st_mode & 0o777), "0o600")
 
+    def test_own_login_used_when_set(self):
+        n = load_engine(self.tmp, DOCKERMGR_WEB_REPO="x", DOCKERMGR_WEB_USER="jordan", DOCKERMGR_WEB_PASSWORD="ten-chars-pw")
+        n.cmd_secrets()
+        f = self.tmp / "login.json"
+        n.cmd_dockermgr_login(str(f))
+        c = json.loads(f.read_text())
+        self.assertEqual(c["username"], "jordan")
+        _, rounds, salt, digest = c["password_hash"].split("$")
+        self.assertEqual(hashlib.pbkdf2_hmac("sha256", b"ten-chars-pw", base64.b64decode(salt), int(rounds)),
+                         base64.b64decode(digest))
+        self.assertEqual(n.WARNINGS, [])
+
     def test_homepage_and_proxy_entries(self):
         n = load_engine(self.tmp, DOCKERMGR_WEB_REPO="x", DOMAIN="home.example.com")
         n.cmd_secrets()

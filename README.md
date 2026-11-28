@@ -32,7 +32,7 @@ nebula deploy
 | `nas` | writes `~<admin>/.smbcredentials`, a managed block in `/etc/fstab`, **locks the mountpoints**, mounts the shares, creates the folder layout, installs the mount guard |
 | `docker` | Docker Engine + compose plugin from Docker's apt repo, log rotation |
 | `stack` | renders one folder per app in `DOCKER_ROOT` (`/home/<admin>/docker/<app>/compose.yml`, the layout dockermgr-web manages), pre-seeds app configs, pulls and starts the containers, wires the apps together, generates Homepage |
-| `dockermgr` | installs [dockermgr-web](https://github.com/NetEchoCA/dockermgr-web) without prompts (deployment file + your app login), or upgrades it when its `VERSION` changes. It manages every app folder in `DOCKER_ROOT`. |
+| `dockermgr` | installs the latest [dockermgr-web](https://github.com/NetEchoCA/dockermgr-web) without prompts, or upgrades it when its `VERSION` changes. nebula answers its installer for you: your admin account runs it, the apps folder is `DOCKER_ROOT`, the port is 5050, and the page login is the one you give the wizard (default: the app login). |
 
 Run individual steps with `nebula deploy --only nas,stack` or skip some with `--skip dockermgr`.
 To run it unattended, use `deploy.sh | sh -s -- --config https://…/my.conf` (a file path works too).

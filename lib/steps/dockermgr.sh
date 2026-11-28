@@ -40,7 +40,7 @@ _dmw_deployment_file() {
     echo "PORT=${DOCKERMGR_WEB_PORT:-5050}"
     echo "HOST=${DOCKERMGR_WEB_HOST:-0.0.0.0}"
     echo "TITLE=${DOCKERMGR_WEB_TITLE:-$(hostname -s) apps}"
-    echo "ADMIN_USER=${APP_USERNAME:-admin}"
+    echo "ADMIN_USER=${DOCKERMGR_WEB_USER:-${APP_USERNAME:-admin}}"
   } >"$f"
   chmod 600 "$f"
   printf '%s' "$f"
@@ -61,7 +61,7 @@ step_dockermgr() {
   if [[ -x /opt/dockermgr-web/venv/bin/python && -f /etc/dockermgr-web/config.json ]]; then
     old="$(tr -d '[:space:]' </opt/dockermgr-web/VERSION 2>/dev/null || echo unknown)"
     if [[ $old == "$new" ]]; then
-      ok "dockermgr-web $old already installed"
+      ok "dockermgr-web $old already installed (its logins are managed with: sudo dockermgr users)"
     else
       info "Upgrading dockermgr-web $old -> $new"
       (cd "$DMW_SRC_DIR" && bash ./upgrade.sh </dev/null) || { warn "dockermgr-web upgrade failed (see output above)"; return 0; }
@@ -76,7 +76,7 @@ step_dockermgr() {
     (cd "$DMW_SRC_DIR" && bash ./install.sh --deployment "$deploy" --keep-login "$login" </dev/null) || rc=$?
     rm -f "$login"
     if ((rc)); then warn "dockermgr-web install failed (see output above)"; return 0; fi
-    ok "dockermgr-web $new installed – sign in as '${APP_USERNAME:-admin}' with your app password"
+    ok "dockermgr-web $new installed – sign in as '${DOCKERMGR_WEB_USER:-${APP_USERNAME:-admin}}'"
   fi
   return 0
 }

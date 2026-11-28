@@ -23,7 +23,7 @@ WIZARD_VARS=(
   OPENVPN_USER OPENVPN_PASSWORD SERVER_COUNTRIES
   USENET_HOST USENET_PORT USENET_SSL USENET_USERNAME USENET_PASSWORD USENET_CONNECTIONS
   NZBGEEK_API_KEY PROWLARR_INDEXERS
-  NPM_EMAIL NPM_PASSWORD SERVER_LABEL BASE_DOMAIN DOMAIN CLOUDFLARE_DNS_API_TOKEN DOCKERMGR_WEB DOCKERMGR_WEB_REPO DOCKERMGR_WEB_TOKEN
+  NPM_EMAIL NPM_PASSWORD DOCKERMGR_WEB_USER DOCKERMGR_WEB_PASSWORD SERVER_LABEL BASE_DOMAIN DOMAIN CLOUDFLARE_DNS_API_TOKEN DOCKERMGR_WEB DOCKERMGR_WEB_REPO DOCKERMGR_WEB_TOKEN
   TAILSCALE TS_AUTHKEY TS_ADVERTISE_ROUTES TS_API_KEY TS_SSH
 )
 
@@ -359,6 +359,26 @@ run_wizard() {
   ask_yn DOCKERMGR_WEB "Install dockermgr-web (start/stop/update page for the apps)?"
   if [[ $DOCKERMGR_WEB == yes ]]; then
     ask DOCKERMGR_WEB_REPO "dockermgr-web git repo"
+    info "It manages the apps in ${DOCKER_ROOT:-~$ADMIN_USER/docker} as $ADMIN_USER, on port ${DOCKERMGR_WEB_PORT:-5050}."
+    ask DOCKERMGR_WEB_USER "dockermgr-web login name (blank = ${APP_USERNAME:-admin})"
+    while [[ -n $DOCKERMGR_WEB_USER && ! $DOCKERMGR_WEB_USER =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$ ]]; do
+      warn "Use 1-32 letters, numbers, dots, dashes or underscores."
+      DOCKERMGR_WEB_USER=""; ask DOCKERMGR_WEB_USER "dockermgr-web login name"
+    done
+    local dm_need=0
+    # dockermgr-web wants 10+ characters; a shorter shared app password can't be reused
+    [[ -n $APP_PASSWORD && ${#APP_PASSWORD} -lt 10 ]] && dm_need=1
+    while true; do
+      if ((dm_need)); then
+        ask_secret DOCKERMGR_WEB_PASSWORD "dockermgr-web password, 10+ characters (your app password is too short)"
+      else
+        ask_secret DOCKERMGR_WEB_PASSWORD "dockermgr-web password, 10+ characters (blank = the app password)"
+      fi
+      if [[ -z $DOCKERMGR_WEB_PASSWORD ]] && ! ((dm_need)); then break; fi
+      if [[ ${#DOCKERMGR_WEB_PASSWORD} -ge 10 ]]; then break; fi
+      warn "dockermgr-web needs at least 10 characters."; DOCKERMGR_WEB_PASSWORD=""
+      have_tty || break
+    done
   fi
 
   write_config
@@ -398,6 +418,8 @@ validate_config() {
   if app_enabled tautulli && ! app_enabled plex; then errs+=("tautulli needs plex in APPS"); fi
   [[ ${NPM_PASSWORD:-} == *"'"* ]] && errs+=("NPM_PASSWORD must not contain single quotes")
   if [[ -n ${NPM_PASSWORD:-} && ${#NPM_PASSWORD} -lt 8 ]]; then errs+=("NPM_PASSWORD must be at least 8 characters"); fi
+  if [[ -n ${DOCKERMGR_WEB_PASSWORD:-} && ${#DOCKERMGR_WEB_PASSWORD} -lt 10 ]]; then errs+=("DOCKERMGR_WEB_PASSWORD must be at least 10 characters"); fi
+  if [[ -n ${DOCKERMGR_WEB_USER:-} && ! $DOCKERMGR_WEB_USER =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$ ]]; then errs+=("DOCKERMGR_WEB_USER '$DOCKERMGR_WEB_USER' is not a valid dockermgr-web account name"); fi
   if [[ -n ${NAS_SHARES:-} && -z ${NAS_HOST:-} ]]; then errs+=("NAS_SHARES is set but NAS_HOST is empty"); fi
   if [[ -n ${CLOUDFLARE_DNS_API_TOKEN:-} && -n ${DOMAIN:-} && -z ${APP_EMAIL:-} && -z ${NPM_EMAIL:-} ]] && app_enabled npm; then
     errs+=("APP_EMAIL is required for the Let's Encrypt certificate (it's the expiry-notice contact)")

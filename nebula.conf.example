@@ -162,3 +162,7 @@ DOCKERMGR_WEB_TOKEN=""             # only if the repo is PRIVATE: fine-grained t
                                    # read-only "Contents" access to that one repo
 DOCKERMGR_WEB_PORT="5050"
 DOCKERMGR_WEB_TITLE=""             # page name; blank = "<hostname> apps"
+# The page's first admin login, set at install. Blank = APP_USERNAME / APP_PASSWORD.
+# Later changes are made in the page (Users) or with: sudo dockermgr users passwd NAME
+DOCKERMGR_WEB_USER=""
+DOCKERMGR_WEB_PASSWORD=""          # at least 10 characters
