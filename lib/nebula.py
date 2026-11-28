@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
-import http.cookiejar
+from http.cookiejar import CookieJar
 import ipaddress
 import json
 import os
@@ -76,6 +76,8 @@ CATALOG: dict[str, dict] = {
                         icon="plex.png", desc="Movies, TV & music", path="/web"),
     "jellyfin":    dict(port=8096, cport=8096, sub="jellyfin", title="Jellyfin", group="Media",
                         icon="jellyfin.png", desc="Movies, TV & music"),
+    "seerr":       dict(port=5055, cport=5055, sub="requests", title="Seerr", group="Media",
+                        icon="overseerr.png", desc="Request movies & shows"),
     "tautulli":    dict(port=8181, cport=8181, sub="tautulli", title="Tautulli", group="Media",
                         icon="tautulli.png", desc="Plex stats & history"),
     "immich":      dict(port=2283, cport=2283, sub="photos", title="Immich", group="Media",
@@ -656,6 +658,10 @@ def cmd_preseed() -> None:
         preseed_qbit()
     if is_on("sabnzbd"):
         preseed_sab()
+    if is_on("seerr"):
+        d = paths()["appdata"] / "seerr"
+        d.mkdir(parents=True, exist_ok=True)
+        chown_tree(d)            # the container runs as PUID:PGID
     if is_on("homepage"):
         (paths()["appdata"] / "homepage").mkdir(parents=True, exist_ok=True)
         cmd_homepage(restart=False)
@@ -891,7 +897,7 @@ def wire_qbit() -> None:
     base = local_url("qbittorrent")
     if not wait_for(base + "/api/v2/app/version", accept=(200, 401, 403), what="qbittorrent"):
         return
-    opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+    opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(CookieJar()))
     hdr = {"Referer": base, "Origin": base}
     st, body = http("POST", base + "/api/v2/auth/login", form={"username": app_user(), "password": app_password()},
                     headers=hdr, opener=opener)
@@ -1256,6 +1262,100 @@ def tautulli_config_needed(machine_id: str, token: str, path: Path) -> bool:
             or cfg.get("General", "first_run_complete", fallback="0") != "1")
 
 
+# --------------------------------------------------------------------------- Seerr
+class Seerr:
+    """Seerr (Overseerr's successor) – same /api/v1 as Overseerr."""
+
+    def __init__(self):
+        self.base = local_url("seerr") + "/api/v1"
+        self.opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(CookieJar()))
+        self.key = S.get("SEERR_API_KEY")
+
+    def call(self, method: str, path: str, body=None, timeout: int = 60):
+        hdr = {"X-Api-Key": self.key} if self.key else {}
+        return http(method, self.base + path, json_body=body, headers=hdr, timeout=timeout, opener=self.opener)
+
+
+def _pick_profile(profiles: list, wanted: str) -> dict:
+    return next((p for p in profiles if _norm(p.get("name")) == _norm(wanted)), None) or (profiles or [{}])[0]
+
+
+def _seerr_arr(sr: Seerr, app: str) -> None:
+    st, existing = sr.call("GET", f"/settings/{app}")
+    if st == 200 and isinstance(existing, list) and existing:
+        return
+    c = CATALOG[app]
+    conn = {"hostname": internal_host(app), "port": c["cport"], "apiKey": S.get(api_key_name(app)),
+            "useSsl": False, "baseUrl": ""}
+    st, test = sr.call("POST", f"/settings/{app}/test", conn)
+    if st != 200 or not isinstance(test, dict):
+        return warn(f"seerr: can't reach {app} ({st}): {str(test)[:150]}")
+    prof = _pick_profile(test.get("profiles") or [], env("SEERR_QUALITY_PROFILE", "HD-1080p"))
+    want_root = f"/data/{env(c['lib'])}".rstrip("/")
+    roots = [r.get("path", "").rstrip("/") for r in test.get("rootFolders") or []]
+    root = want_root if want_root in roots else (roots[0] if roots else want_root)
+    body = dict(conn, name=c["title"], activeProfileId=prof.get("id"), activeProfileName=prof.get("name"),
+                activeDirectory=root, is4k=False, isDefault=True, syncEnabled=True, preventSearch=False,
+                externalUrl=public_href(app), tags=[])
+    if app == "radarr":
+        body["minimumAvailability"] = "released"
+    else:
+        body.update(enableSeasonFolders=True, seriesType="standard", animeSeriesType="anime",
+                    activeAnimeProfileId=prof.get("id"), activeAnimeProfileName=prof.get("name"),
+                    activeAnimeDirectory=root)
+        langs = test.get("languageProfiles") or []
+        if langs:
+            body.update(activeLanguageProfileId=langs[0].get("id"), activeAnimeLanguageProfileId=langs[0].get("id"))
+    st, resp = sr.call("POST", f"/settings/{app}", body)
+    if st in (200, 201):
+        ok(f"seerr: {c['title']} connected (profile {prof.get('name')}, folder {root})")
+    else:
+        warn(f"seerr: adding {app} failed ({st}): {str(resp)[:200]}")
+
+
+def wire_seerr() -> None:
+    sr = Seerr()
+    if not wait_for(sr.base + "/status", what="seerr", timeout=240):
+        return
+    # 1. An admin: the Plex account you signed in with in the wizard
+    if not sr.key:
+        acct = plex_account_token()
+        if not acct:
+            return warn("seerr: needs your Plex sign-in – run `sudo nebula plex-login`, then: sudo nebula wire seerr")
+        st, user = sr.call("POST", "/auth/plex", {"authToken": acct})
+        if st not in (200, 201):
+            return warn(f"seerr: signing in with your Plex account failed ({st}): {str(user)[:150]}")
+        st, main = sr.call("GET", "/settings/main")
+        if st != 200 or not isinstance(main, dict) or not main.get("apiKey"):
+            return warn(f"seerr: signed in but couldn't read its API key ({st}) – is this Plex account the Seerr owner?")
+        S.set("SEERR_API_KEY", main["apiKey"])
+        sr.key = main["apiKey"]
+        ok(f"seerr: admin is your Plex account ({(user or {}).get('displayName') or (user or {}).get('email') or 'signed in'})")
+    # 2. Plex server + libraries
+    st, plex = sr.call("GET", "/settings/plex")
+    if is_on("plex") and not (isinstance(plex, dict) and plex.get("machineId")):
+        st, resp = sr.call("POST", "/settings/plex", {"ip": env("HOST_IP"), "port": 32400, "useSsl": False})
+        if st not in (200, 201):
+            warn(f"seerr: connecting Plex failed ({st}): {str(resp)[:150]}")
+        else:
+            st, libs = sr.call("GET", "/settings/plex/library?sync=true", timeout=120)
+            ids = [str(lib["id"]) for lib in libs or [] if isinstance(lib, dict)] if isinstance(libs, list) else []
+            if ids:
+                sr.call("GET", f"/settings/plex/library?enable={','.join(ids)}")
+            ok(f"seerr: Plex connected ({len(ids)} libraries)")
+    # 3. Sonarr + Radarr
+    for app in ("radarr", "sonarr"):
+        if is_on(app):
+            _seerr_arr(sr, app)
+    # 4. Its public address, then finish the setup wizard
+    sr.call("POST", "/settings/main", {"applicationUrl": public_href("seerr")})
+    st, pub = sr.call("GET", "/settings/public")
+    if not (isinstance(pub, dict) and pub.get("initialized")):
+        st, _ = sr.call("POST", "/settings/initialize")
+        if st in (200, 201):
+            ok("seerr: setup finished – share http(s)://requests.<your domain> or port 5055 with your Plex users")
+
+
 # --------------------------------------------------------------------------- Jellyfin
 JF_AUTH = 'MediaBrowser Client="Nebula", Device="nebula", DeviceId="nebula-setup", Version="1.0"'
 
@@ -1537,9 +1637,9 @@ def wire_npm() -> None:
 
 # --------------------------------------------------------------------------- wire
 WIRE_ORDER = ["npm", "qbittorrent", "sabnzbd", "plex", "tautulli", "jellyfin", "sonarr", "radarr", "lidarr",
-              "prowlarr", "bazarr", "immich"]
+              "prowlarr", "seerr", "bazarr", "immich"]
 WIRERS = {"npm": wire_npm, "qbittorrent": wire_qbit, "sabnzbd": wire_sab, "plex": wire_plex,
-          "jellyfin": wire_jellyfin, "tautulli": wire_tautulli, "bazarr": wire_bazarr, "immich": wire_immich,
+          "jellyfin": wire_jellyfin, "tautulli": wire_tautulli, "seerr": wire_seerr, "bazarr": wire_bazarr, "immich": wire_immich,
           **{a: (lambda a=a: wire_arr(a)) for a in ARR_APPS}}
 
 
@@ -1598,6 +1698,9 @@ def homepage_widget(app: str) -> dict | None:
         return {"type": "qbittorrent", "url": url, "username": app_user(), "password": app_password()}
     if app == "sabnzbd":
         return {"type": "sabnzbd", "url": url, "key": S.get("SABNZBD_API_KEY")}
+    if app == "seerr":
+        k = S.get("SEERR_API_KEY")
+        return {"type": "overseerr", "url": url, "key": k} if k else None
     if app == "tautulli":
         return {"type": "tautulli", "url": url, "key": S.get("TAUTULLI_API_KEY"), "enableUser": True,
                 "showEpisodeNumber": True, "expandOneStreamToTwoRows": False}

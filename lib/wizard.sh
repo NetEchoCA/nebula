@@ -3,7 +3,7 @@
 source "${NEBULA_SRC:-$(dirname "${BASH_SOURCE[0]}")/..}/lib/steps/ups.sh"
 # First-run wizard: asks the important questions and writes /etc/nebula/nebula.conf.
 
-ALL_APPS=(homepage npm sonarr radarr lidarr prowlarr bazarr qbittorrent sabnzbd plex tautulli jellyfin immich code-server)
+ALL_APPS=(homepage npm sonarr radarr lidarr prowlarr bazarr qbittorrent sabnzbd plex tautulli seerr jellyfin immich code-server)
 declare -A APP_DESC=(
   [homepage]="Homepage dashboard (auto-configured)"
   [npm]="Nginx Proxy Manager (reverse proxy + SSL)"
@@ -14,6 +14,7 @@ declare -A APP_DESC=(
   [jellyfin]="Jellyfin (media server)" [immich]="Immich (photos)"
   [code-server]="VS Code in the browser"
   [tautulli]="Tautulli (Plex stats & history)"
+  [seerr]="Seerr (movie & show requests; replaces Overseerr)"
 )
 
 WIZARD_VARS=(
@@ -500,6 +501,7 @@ validate_config() {
   done
   [[ ${APP_PASSWORD:-} == *"'"* ]] && errs+=("APP_PASSWORD must not contain single quotes")
   if app_enabled tautulli && ! app_enabled plex; then errs+=("tautulli needs plex in APPS"); fi
+  if app_enabled seerr && ! app_enabled plex; then errs+=("seerr needs plex in APPS (it signs in with your Plex account)"); fi
   [[ ${NPM_PASSWORD:-} == *"'"* ]] && errs+=("NPM_PASSWORD must not contain single quotes")
   if [[ -n ${NPM_PASSWORD:-} && ${#NPM_PASSWORD} -lt 8 ]]; then errs+=("NPM_PASSWORD must be at least 8 characters"); fi
   if [[ -n ${DOCKERMGR_WEB_PASSWORD:-} && ${#DOCKERMGR_WEB_PASSWORD} -lt 10 ]]; then errs+=("DOCKERMGR_WEB_PASSWORD must be at least 10 characters"); fi

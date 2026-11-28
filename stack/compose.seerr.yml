@@ -1,0 +1,19 @@
+# Seerr: requests for movies and shows (the successor of Overseerr and Jellyseerr).
+# nebula signs it in with your Plex account and connects Plex, Sonarr and Radarr.
+services:
+  seerr:
+    image: ghcr.io/seerr-team/seerr:latest
+    container_name: seerr
+    restart: unless-stopped
+    init: true
+    user: "${PUID}:${PGID}"
+    environment:
+      - TZ=${TZ}
+      - LOG_LEVEL=info
+      - PORT=5055
+    volumes:
+      - ${APPDATA}/seerr:/app/config
+    ports:
+      - "5055:5055"
+    labels:
+      - nebula.app=seerr

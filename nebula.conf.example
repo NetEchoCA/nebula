@@ -91,8 +91,9 @@ DOCKER_ROOT=""                     # one folder per app (compose.yml + .env), th
 
 # ---- Apps -------------------------------------------------------------------
 # Available: homepage npm sonarr radarr lidarr prowlarr bazarr qbittorrent
-#            sabnzbd plex tautulli jellyfin immich code-server
-APPS="homepage npm sonarr radarr lidarr prowlarr bazarr qbittorrent sabnzbd plex tautulli immich code-server"
+#            sabnzbd plex tautulli seerr jellyfin immich code-server
+APPS="homepage npm sonarr radarr lidarr prowlarr bazarr qbittorrent sabnzbd plex tautulli seerr immich code-server"
+SEERR_QUALITY_PROFILE="HD-1080p"   # Sonarr/Radarr quality profile Seerr requests use (falls back to the first)
 
 # One login used for every app that supports it.
 APP_USERNAME="admin"

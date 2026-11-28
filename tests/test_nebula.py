@@ -630,7 +630,175 @@ class DnsTargetTests(EngineTest):
         self.assertTrue(n.WARNINGS)
 
 
+class FakeSeerr(BaseHTTPRequestHandler):
+    state: dict = {}
+
+    def log_message(self, *a):
+        pass
+
+    def _send(self, code, body=None, cookie=None):
+        raw = json.dumps(body if body is not None else {}).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        if cookie:
+            self.send_header("Set-Cookie", cookie)
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def _body(self):
+        n = int(self.headers.get("Content-Length", 0))
+        return json.loads(self.rfile.read(n)) if n else None
+
+    def _authed(self):
+        return "connect.sid=s1" in (self.headers.get("Cookie") or "") or self.headers.get("X-Api-Key") == "seerr-key"
+
+    def do_GET(self):
+        st = self.state
+        p, _, q = self.path.partition("?")
+        p = p.replace("/api/v1", "")
+        if p == "/status":
+            return self._send(200, {"version": "3.0.0"})
+        if p == "/settings/public":
+            return self._send(200, {"initialized": st["initialized"]})
+        if not self._authed():
+            return self._send(403, {"message": "auth"})
+        if p == "/settings/main":
+            return self._send(200, {"apiKey": "seerr-key"})
+        if p == "/settings/plex":
+            return self._send(200, st["plex"])
+        if p == "/settings/plex/library":
+            if "enable=" in q:
+                st["enabled"] = q.split("enable=")[1]
+            return self._send(200, [{"id": 1, "name": "Movies"}, {"id": 2, "name": "TV Shows"}])
+        if p in ("/settings/radarr", "/settings/sonarr"):
+            return self._send(200, st[p.rsplit("/", 1)[1]])
+        self._send(404)
+
+    def do_POST(self):
+        st = self.state
+        p = self.path.split("?")[0].replace("/api/v1", "")
+        b = self._body()
+        if p == "/auth/plex":
+            assert b["authToken"] == "acct-tok"
+            return self._send(200, {"displayName": "netecho"}, cookie="connect.sid=s1; Path=/")
+        if not self._authed():
+            return self._send(403)
+        if p == "/settings/plex":
+            st["plex"] = dict(b, machineId="m1")
+            return self._send(200, st["plex"])
+        if p.endswith("/test"):
+            app = p.split("/")[2]
+            assert b["apiKey"] and b["hostname"] == app
+            return self._send(200, {"profiles": [{"id": 1, "name": "Any"}, {"id": 4, "name": "HD-1080p"}],
+                                    "rootFolders": [{"id": 1, "path": "/data/media/movies" if app == "radarr" else "/data/media/tv"}],
+                                    "languageProfiles": [{"id": 1, "name": "English"}] if app == "sonarr" else None})
+        if p in ("/settings/radarr", "/settings/sonarr"):
+            st[p.rsplit("/", 1)[1]].append(b)
+            return self._send(201, b)
+        if p == "/settings/main":
+            st["main"] = b
+            return self._send(200, b)
+        if p == "/settings/initialize":
+            st["initialized"] = True
+            st["init_calls"] += 1
+            return self._send(200, {"initialized": True})
+        self._send(404)
+
+
+class FakeQbit(BaseHTTPRequestHandler):
+    state: dict = {}
+
+    def log_message(self, *a):
+        pass
+
+    def _send(self, code, text="", cookie=None):
+        raw = text.encode()
+        self.send_response(code)
+        if cookie:
+            self.send_header("Set-Cookie", cookie)
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def _form(self):
+        from urllib.parse import parse_qs
+        n = int(self.headers.get("Content-Length", 0))
+        return {k: v[0] for k, v in parse_qs(self.rfile.read(n).decode()).items()}
+
+    def do_GET(self):
+        if self.path == "/api/v2/app/version":
+            return self._send(403)
+        if self.path == "/api/v2/torrents/categories":
+            if "SID=abc" not in (self.headers.get("Cookie") or ""):
+                return self._send(403)
+            return self._send(200, json.dumps({c: {} for c in self.state["cats"]}))
+        self._send(404)
+
+    def do_POST(self):
+        f = self._form()
+        if self.path == "/api/v2/auth/login":
+            if (f["username"], f["password"]) == ("admin", "s3cret-Pass"):
+                return self._send(200, "Ok.", cookie="SID=abc; Path=/")
+            return self._send(200, "Fails.")
+        if "SID=abc" not in (self.headers.get("Cookie") or ""):
+            return self._send(403)
+        if self.path == "/api/v2/torrents/createCategory":
+            self.state["cats"][f["category"]] = f["savePath"]
+            return self._send(200)
+        if self.path == "/api/v2/app/setPreferences":
+            self.state["prefs"] = json.loads(f["json"])
+            return self._send(200)
+        self._send(404)
+
+
 class WireTests(EngineTest):
+    def test_qbittorrent_login_and_categories(self):
+        srv = HTTPServer(("127.0.0.1", 0), FakeQbit)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            n = load_engine(self.tmp, APPS="qbittorrent")
+            n.CATALOG["qbittorrent"]["port"] = srv.server_address[1]
+            FakeQbit.state = {"cats": {}, "prefs": {}}
+            n.wire_qbit()
+            st = FakeQbit.state
+            self.assertEqual(st["cats"]["tv"], "/data/torrents/tv")
+            self.assertEqual(sorted(st["cats"]), ["movies", "music", "prowlarr", "tv"])
+            self.assertEqual(st["prefs"]["save_path"], "/data/torrents")
+            self.assertEqual(n.WARNINGS, [])
+        finally:
+            srv.shutdown()
+            srv.server_close()
+    def test_seerr_full_setup_and_rerun(self):
+        srv = HTTPServer(("127.0.0.1", 0), FakeSeerr)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            n = load_engine(self.tmp, APPS="plex sonarr radarr seerr")
+            n.cmd_secrets()
+            n.S.set("PLEX_ACCOUNT_TOKEN", "acct-tok")
+            n.CATALOG["seerr"]["port"] = srv.server_address[1]
+            FakeSeerr.state = {"initialized": False, "plex": {}, "radarr": [], "sonarr": [], "init_calls": 0}
+            n.wire_seerr()
+            n.wire_seerr()                       # re-run: nothing added twice
+            st = FakeSeerr.state
+            self.assertEqual(n.S.get("SEERR_API_KEY"), "seerr-key")
+            self.assertEqual((st["plex"]["ip"], st["plex"]["port"]), ("192.168.1.50", 32400))
+            self.assertEqual(st["enabled"], "1,2")
+            self.assertEqual(len(st["radarr"]), 1)
+            self.assertEqual(len(st["sonarr"]), 1)
+            r, so = st["radarr"][0], st["sonarr"][0]
+            self.assertEqual((r["hostname"], r["port"], r["activeProfileName"], r["activeDirectory"]),
+                             ("radarr", 7878, "HD-1080p", "/data/media/movies"))
+            self.assertEqual(r["apiKey"], n.S.get("RADARR_API_KEY"))
+            self.assertEqual((so["activeDirectory"], so["activeLanguageProfileId"], so["seriesType"]),
+                             ("/data/media/tv", 1, "standard"))
+            self.assertEqual(st["init_calls"], 1)
+            self.assertTrue(st["initialized"])
+            self.assertEqual(n.WARNINGS, [])
+            self.assertEqual(n.homepage_widget("seerr")["type"], "overseerr")
+        finally:
+            srv.shutdown()
+            srv.server_close()
     def test_plex_link_claim_prefs_libraries(self):
         srv = HTTPServer(("127.0.0.1", 0), FakePlex)
         threading.Thread(target=srv.serve_forever, daemon=True).start()
