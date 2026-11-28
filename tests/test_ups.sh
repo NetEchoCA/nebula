@@ -35,11 +35,13 @@ has "$NUT_DIR/nut.conf" "MODE=netclient" "nas: netclient"
 has "$NUT_DIR/upsmon.conf" "MONITOR ups@192.168.1.10 1 monuser secret secondary" "nas: secondary monitor"
 has "$NUT_DIR/upssched.conf" "AT ONBATT * START-TIMER shutdown-timer 300" "nas: 5-minute shutdown timer"
 has "$NUT_DIR/upssched.conf" "AT ONLINE * CANCEL-TIMER shutdown-timer" "nas: timer cancelled on mains"
-[[ ! -e $NUT_DIR/upsd.users ]] && echo "ok   nas: no local upsd" || { echo "FAIL nas: upsd.users left"; fail=1; }
-read -r n u p < <(ups_nas_defaults qnap); [[ "$n $u $p" == "qnapups admin 123456" ]] && echo "ok   qnap defaults" || { echo "FAIL qnap defaults"; fail=1; }
+if [[ ! -e $NUT_DIR/upsd.users ]]; then echo "ok   nas: no local upsd"; else echo "FAIL nas: upsd.users left"; fail=1; fi
+read -r n u p < <(ups_nas_defaults qnap)
+if [[ "$n $u $p" == "qnapups admin 123456" ]]; then echo "ok   qnap defaults"; else echo "FAIL qnap defaults"; fail=1; fi
 
 # event script: fake upsc + notifier
 mkdir -p "$T/bin"
+# shellcheck disable=SC2016  # $2 belongs to the fake script
 printf '#!/bin/sh\ncase "$2" in battery.charge) echo 87;; battery.runtime) echo 1260;; esac\n' >"$T/bin/upsc"
 printf '#!/bin/sh\nprintf "%%s|" "$@" >> %s/sent; echo >> %s/sent\n' "$T" "$T" >"$T/notify"
 chmod +x "$T/bin/upsc" "$T/notify"
