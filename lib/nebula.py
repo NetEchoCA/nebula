@@ -76,6 +76,8 @@ CATALOG: dict[str, dict] = {
                         icon="plex.png", desc="Movies, TV & music", path="/web"),
     "jellyfin":    dict(port=8096, cport=8096, sub="jellyfin", title="Jellyfin", group="Media",
                         icon="jellyfin.png", desc="Movies, TV & music"),
+    "tautulli":    dict(port=8181, cport=8181, sub="tautulli", title="Tautulli", group="Media",
+                        icon="tautulli.png", desc="Plex stats & history"),
     "immich":      dict(port=2283, cport=2283, sub="photos", title="Immich", group="Media",
                         icon="immich.png", desc="Photos & videos", host="immich-server",
                         container="immich_server"),
@@ -248,6 +250,7 @@ def cmd_secrets() -> None:
     S.ensure("SABNZBD_NZB_KEY", hexkey)
     S.ensure("IMMICH_DB_PASSWORD", hexkey)       # immich: letters/digits only
     S.ensure("GLUETUN_API_KEY", hexkey)
+    S.ensure("TAUTULLI_API_KEY", hexkey)
     if not env("APP_PASSWORD"):
         S.ensure("APP_PASSWORD_GENERATED", password)
     if not env("APP_EMAIL") and (is_on("npm") or is_on("immich")):
@@ -700,7 +703,10 @@ def wait_for(url: str, *, headers=None, timeout: int = 300, accept=(200,), what:
 
 
 def docker(*args: str) -> bool:
-    return subprocess.run(["docker", *args], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+    try:
+        return subprocess.run(["docker", *args], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+    except FileNotFoundError:
+        return False
 
 
 def container_running(name: str) -> bool:
@@ -1169,6 +1175,87 @@ def wire_plex() -> None:
             warn(f"plex: creating library {name} failed ({st})")
 
 
+# --------------------------------------------------------------------------- Tautulli
+def tautulli_config(machine_id: str, plex_token_value: str) -> bool:
+    """Write Plex + login + API settings into Tautulli's config.ini (other keys are kept).
+    Returns True when something changed."""
+    import configparser
+    path = paths()["appdata"] / "tautulli" / "config.ini"
+    cfg = configparser.ConfigParser(interpolation=None)
+    cfg.optionxform = str
+    if path.exists():
+        cfg.read(path)
+    host = env("HOST_IP", "127.0.0.1")
+    want = {
+        "General": {"first_run_complete": "1", "launch_browser": "0", "http_port": "8181",
+                    "http_username": app_user(), "http_password": app_password(), "http_hash_password": "0",
+                    "api_enabled": "1", "api_key": S.get("TAUTULLI_API_KEY")},
+        "PMS": {"pms_ip": host, "pms_port": "32400", "pms_ssl": "0", "pms_is_remote": "0",
+                "pms_url": f"http://{host}:32400", "pms_url_manual": "0", "pms_token": plex_token_value,
+                "pms_identifier": machine_id, "pms_name": env("PLEX_SERVER_NAME") or env("HOST_NAME", "nebula")},
+    }
+    changed = False
+    for section, values in want.items():
+        if not cfg.has_section(section):
+            cfg.add_section(section)
+        for k, v in values.items():
+            # once Tautulli has hashed the password, a matching plain one would just undo that
+            if k in ("http_password", "http_hash_password") and cfg.get("General", "http_hash_password", fallback="0") == "1" \
+                    and cfg.get("General", "http_username", fallback="") == app_user():
+                continue
+            if cfg.get(section, k, fallback=None) != v:
+                cfg.set(section, k, v)
+                changed = True
+    if changed:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "w") as fh:
+            cfg.write(fh)
+        os.chmod(path, 0o600)
+        chown_tree(path.parent)
+    return changed
+
+
+def wire_tautulli() -> None:
+    token = S.get("PLEX_TOKEN") or plex_token()
+    if not is_on("plex") or not token:
+        return warn("tautulli: Plex isn't claimed yet – run `sudo nebula plex-login`, then: sudo nebula wire tautulli")
+    st, ident = http("GET", local_url("plex") + "/identity")
+    machine_id = (ident or {}).get("MediaContainer", {}).get("machineIdentifier", "") if isinstance(ident, dict) else ""
+    if not machine_id:
+        return warn(f"tautulli: could not read Plex's server ID ({st})")
+    # Tautulli rewrites config.ini when it stops, so stop it before editing.
+    running = container_running("tautulli")
+    cfg_path = paths()["appdata"] / "tautulli" / "config.ini"
+    if not running or tautulli_config_needed(machine_id, token, cfg_path):
+        if running:
+            docker("stop", "tautulli")
+        changed = tautulli_config(machine_id, token)
+        if running or changed:
+            docker("start", "tautulli")
+        if changed:
+            ok("tautulli: connected to Plex; login and API key set")
+    url = f"{local_url('tautulli')}/api/v2?apikey={S.get('TAUTULLI_API_KEY')}&cmd=get_server_friendly_name"
+    if wait_for(url, what="tautulli", timeout=180):
+        st, body = http("GET", url)
+        if isinstance(body, dict) and body.get("response", {}).get("result") == "success":
+            ok(f"tautulli: talking to Plex server '{body['response'].get('data')}'")
+        else:
+            warn(f"tautulli: API answered but not with Plex's name: {str(body)[:120]}")
+
+
+def tautulli_config_needed(machine_id: str, token: str, path: Path) -> bool:
+    if not path.exists():
+        return True
+    import configparser
+    cfg = configparser.ConfigParser(interpolation=None)
+    cfg.optionxform = str
+    cfg.read(path)
+    return (cfg.get("PMS", "pms_token", fallback="") != token
+            or cfg.get("PMS", "pms_identifier", fallback="") != machine_id
+            or cfg.get("General", "api_key", fallback="") != S.get("TAUTULLI_API_KEY")
+            or cfg.get("General", "first_run_complete", fallback="0") != "1")
+
+
 # --------------------------------------------------------------------------- Jellyfin
 JF_AUTH = 'MediaBrowser Client="Nebula", Device="nebula", DeviceId="nebula-setup", Version="1.0"'
 
@@ -1449,10 +1536,10 @@ def wire_npm() -> None:
 
 
 # --------------------------------------------------------------------------- wire
-WIRE_ORDER = ["npm", "qbittorrent", "sabnzbd", "plex", "jellyfin", "sonarr", "radarr", "lidarr",
+WIRE_ORDER = ["npm", "qbittorrent", "sabnzbd", "plex", "tautulli", "jellyfin", "sonarr", "radarr", "lidarr",
               "prowlarr", "bazarr", "immich"]
 WIRERS = {"npm": wire_npm, "qbittorrent": wire_qbit, "sabnzbd": wire_sab, "plex": wire_plex,
-          "jellyfin": wire_jellyfin, "bazarr": wire_bazarr, "immich": wire_immich,
+          "jellyfin": wire_jellyfin, "tautulli": wire_tautulli, "bazarr": wire_bazarr, "immich": wire_immich,
           **{a: (lambda a=a: wire_arr(a)) for a in ARR_APPS}}
 
 
@@ -1502,6 +1589,9 @@ def homepage_widget(app: str) -> dict | None:
         return {"type": "qbittorrent", "url": url, "username": app_user(), "password": app_password()}
     if app == "sabnzbd":
         return {"type": "sabnzbd", "url": url, "key": S.get("SABNZBD_API_KEY")}
+    if app == "tautulli":
+        return {"type": "tautulli", "url": url, "key": S.get("TAUTULLI_API_KEY"), "enableUser": True,
+                "showEpisodeNumber": True, "expandOneStreamToTwoRows": False}
     if app == "plex":
         return {"type": "plex", "url": url, "key": S.get("PLEX_TOKEN")} if S.get("PLEX_TOKEN") else None
     if app == "jellyfin":

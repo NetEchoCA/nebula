@@ -516,6 +516,44 @@ class FakePlex(BaseHTTPRequestHandler):
         self._send(404)
 
 
+class TautulliTests(EngineTest):
+    def test_config_written_and_existing_keys_kept(self):
+        n = load_engine(self.tmp, APPS="plex tautulli")
+        n.cmd_secrets()
+        ini = Path(os.environ["APPDATA"]) / "tautulli" / "config.ini"
+        ini.parent.mkdir(parents=True)
+        ini.write_text("[General]\ncheck_github = 0\n[Monitoring]\nmonitoring_interval = 60\n")
+        self.assertTrue(n.tautulli_config("abc123", "server-tok"))
+        self.assertFalse(n.tautulli_config("abc123", "server-tok"))      # idempotent
+        import configparser
+        c = configparser.ConfigParser(interpolation=None)
+        c.read(ini)
+        self.assertEqual(c["PMS"]["pms_identifier"], "abc123")
+        self.assertEqual(c["PMS"]["pms_token"], "server-tok")
+        self.assertEqual(c["PMS"]["pms_url"], "http://192.168.1.50:32400")
+        self.assertEqual(c["General"]["api_key"], n.S.get("TAUTULLI_API_KEY"))
+        self.assertEqual(c["General"]["first_run_complete"], "1")
+        self.assertEqual(c["General"]["check_github"], "0")                  # untouched
+        self.assertEqual(c["Monitoring"]["monitoring_interval"], "60")
+        self.assertFalse(n.tautulli_config_needed("abc123", "server-tok", ini))
+        self.assertTrue(n.tautulli_config_needed("abc123", "new-tok", ini))
+
+    def test_hashed_password_left_alone(self):
+        n = load_engine(self.tmp, APPS="plex tautulli")
+        n.cmd_secrets()
+        ini = Path(os.environ["APPDATA"]) / "tautulli" / "config.ini"
+        ini.parent.mkdir(parents=True)
+        ini.write_text("[General]\nhttp_username = admin\nhttp_password = $2b$hashed\nhttp_hash_password = 1\n")
+        n.tautulli_config("abc", "tok")
+        self.assertIn("http_password = $2b$hashed", ini.read_text())
+
+    def test_homepage_widget(self):
+        n = load_engine(self.tmp, APPS="plex tautulli homepage")
+        n.cmd_secrets()
+        w = n.homepage_widget("tautulli")
+        self.assertEqual((w["type"], w["url"], w["key"]), ("tautulli", "http://tautulli:8181", n.S.get("TAUTULLI_API_KEY")))
+
+
 class DnsTargetTests(EngineTest):
     def test_rules(self):
         cases = [

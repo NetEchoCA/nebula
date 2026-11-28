@@ -40,7 +40,7 @@ To run it unattended, use `deploy.sh | sh -s -- --config https://…/my.conf` (a
 ## Apps
 
 `homepage`, `npm` (Nginx Proxy Manager), `sonarr`, `radarr`, `lidarr`, `prowlarr`, `bazarr`,
-`qbittorrent` (optional **gluetun VPN sidecar** with `QBIT_VPN=yes`), `sabnzbd`, `plex`,
+`qbittorrent` (optional **gluetun VPN sidecar** with `QBIT_VPN=yes`), `sabnzbd`, `plex`, `tautulli`,
 `jellyfin` (off by default), `immich`, `code-server`. Pick them with `APPS=` in the config.
 
 ### What gets configured automatically
@@ -58,6 +58,7 @@ To run it unattended, use `deploy.sh | sh -s -- --config https://…/my.conf` (a
   * **Settings:** server name; **Empty trash automatically** turned off, so a NAS outage can't wipe the library; hourly library scans as a safety net (SMB has no file-change events).
   * **Hardware transcoding:** an Intel (Quick Sync), AMD (VAAPI) or NVIDIA (NVENC) GPU is detected, passed into the container, and turned on in Plex. For NVIDIA the container toolkit is installed; for Intel, the GuC/HuC firmware.
   * **Later:** `sudo nebula plex-login` signs in and claims the server at any time.
+* **Tautulli.** Once Plex is claimed, it's connected to Plex (address, token and server ID), the first-run wizard is skipped, and your login and an API key are set. Homepage shows current streams.
 * **Jellyfin.** The startup wizard is completed for you, an admin user is created, libraries are added, and an API key is made for Homepage.
 * **Immich.** The admin account is created and an API key is made for Homepage. The database stays on the local disk.
 * **Nginx Proxy Manager.** An admin account is set. The wizard asks for the `*` in `home.*.netecho.ca` (e.g. `nova`) and a Cloudflare API token. With those, nebula sets up:

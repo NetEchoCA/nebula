@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # First-run wizard: asks the important questions and writes /etc/nebula/nebula.conf.
 
-ALL_APPS=(homepage npm sonarr radarr lidarr prowlarr bazarr qbittorrent sabnzbd plex jellyfin immich code-server)
+ALL_APPS=(homepage npm sonarr radarr lidarr prowlarr bazarr qbittorrent sabnzbd plex tautulli jellyfin immich code-server)
 declare -A APP_DESC=(
   [homepage]="Homepage dashboard (auto-configured)"
   [npm]="Nginx Proxy Manager (reverse proxy + SSL)"
@@ -11,6 +11,7 @@ declare -A APP_DESC=(
   [sabnzbd]="SABnzbd (usenet)"      [plex]="Plex Media Server"
   [jellyfin]="Jellyfin (media server)" [immich]="Immich (photos)"
   [code-server]="VS Code in the browser"
+  [tautulli]="Tautulli (Plex stats & history)"
 )
 
 WIZARD_VARS=(
@@ -253,6 +254,7 @@ validate_config() {
     [[ " ${ALL_APPS[*]} " == *" $a "* ]] || errs+=("Unknown app in APPS: $a")
   done
   [[ ${APP_PASSWORD:-} == *"'"* ]] && errs+=("APP_PASSWORD must not contain single quotes")
+  if app_enabled tautulli && ! app_enabled plex; then errs+=("tautulli needs plex in APPS"); fi
   [[ ${NPM_PASSWORD:-} == *"'"* ]] && errs+=("NPM_PASSWORD must not contain single quotes")
   if [[ -n ${NPM_PASSWORD:-} && ${#NPM_PASSWORD} -lt 8 ]]; then errs+=("NPM_PASSWORD must be at least 8 characters"); fi
   if [[ -n ${NAS_SHARES:-} && -z ${NAS_HOST:-} ]]; then errs+=("NAS_SHARES is set but NAS_HOST is empty"); fi
