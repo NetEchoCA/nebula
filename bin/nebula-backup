@@ -1,0 +1,288 @@
+#!/usr/bin/env bash
+# nebula-backup – nightly restic backup of this server's settings and app data to the NAS,
+# with an optional second copy on another server (e.g. nova over Tailscale).
+#
+#   nebula-backup run            back up now (the nightly timer runs this)
+#   nebula-backup status         last backup, size, snapshots, second copy
+#   nebula-backup snapshots      list the snapshots
+#   nebula-backup check          verify the backup data (reads a sample)
+#   nebula-backup key            show the SSH key + the command to run on the second server
+#   nebula-backup password       change the backup password (both copies)
+#
+# What is backed up: /etc/nebula (config + secrets), the app folders (DOCKER_ROOT),
+# each app's appdata (the app is stopped for a few seconds so its database is
+# consistent) and an Immich database dump. Caches, logs, Plex's metadata/thumbnail
+# cache and the *arr apps' own backup zips are left out. Photos/media are on the NAS
+# already and are not copied.
+set -uo pipefail
+
+SELF="$(readlink -f "${BASH_SOURCE[0]}")"
+NEBULA_SRC="$(cd "$(dirname "$SELF")/.." && pwd)"
+export NEBULA_SRC
+# shellcheck source=../lib/common.sh
+source "$NEBULA_SRC/lib/common.sh"
+load_config
+
+NAME="${BACKUP_NAME:-${SERVER_HOSTNAME:-$(hostname -s)}}"
+STATE=$NEBULA_STATE
+STAGING=$STATE/backup-staging
+NOTIFY=${NEBULA_NOTIFY:-/usr/local/sbin/nebula-notify}
+SSH_KEY=/root/.ssh/nebula-backup
+NO_STOP=" homepage code-server "          # safe to back up while running
+
+log()  { logger -t nebula-backup -- "$*" 2>/dev/null; printf '%s %s\n' "$(date '+%H:%M:%S')" "$*"; }
+
+# The NAS mountpoint holding the backups: BACKUP_SHARE, else the share with MEDIA_ROOT
+backup_share() {
+  [[ -n ${BACKUP_SHARE:-} ]] && { printf '%s' "$BACKUP_SHARE"; return; }
+  local mp best=""
+  while IFS=$'\t' read -r _ mp; do
+    [[ ${MEDIA_ROOT:-} == "$mp" || ${MEDIA_ROOT:-} == "$mp"/* ]] && best=$mp
+  done < <(nas_shares)
+  printf '%s' "${best:-$(nas_shares | head -1 | cut -f2)}"
+}
+SHARE="$(backup_share)"
+REPO="$SHARE/${BACKUP_PATH:-backups/nebula}/$NAME"
+export RESTIC_REPOSITORY="$REPO" RESTIC_PASSWORD="${BACKUP_PASSWORD:-}" RESTIC_CACHE_DIR="${RESTIC_CACHE_DIR:-/var/cache/restic}"
+
+secondary_opts() {   # -o sftp.command=... for BACKUP_SECONDARY=sftp:user@host:/path (other repo types: none)
+  [[ ${BACKUP_SECONDARY:-} == sftp:* ]] || return 0
+  local target=${BACKUP_SECONDARY#sftp:}; target=${target%%:*}
+  printf '%s\n' -o "sftp.command=ssh -i $SSH_KEY -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ServerAliveInterval=60 $target -s sftp"
+}
+
+share_ok() {
+  [[ ${NEBULA_BACKUP_NO_MOUNTCHECK:-0} == 1 && -d $SHARE ]] && return 0     # tests
+  [[ -n $SHARE ]] && mountpoint -q "$SHARE" && timeout 15 stat -t "$SHARE" >/dev/null 2>&1
+}
+
+# alert once per failure streak, "resolved" once afterwards
+fail_alert() {
+  local key=$1 title=$2 msg=$3 f="$STATE/alerts/$1"
+  mkdir -p "$STATE/alerts"; log "FAILED: $title – $msg"
+  [[ -e $f ]] && return 0
+  printf '%s\n' "$title" >"$f"
+  "$NOTIFY" -p high -t floppy_disk "$title" "$msg" || true
+}
+ok_alert() {
+  local f="$STATE/alerts/$1"
+  [[ -e $f ]] || return 0
+  rm -f "$f"; "$NOTIFY" -p low -t white_check_mark "$2" "$3" || true
+}
+
+exclude_file() {
+  local f=$STAGING.exclude
+  cat >"$f" <<'EOF'
+**/logs
+**/Logs
+**/log
+**/*.log
+**/*.log.*
+**/Backups
+**/MediaCover
+**/cache
+**/Cache
+**/.cache
+**/transcodes
+**/model-cache
+**/Plex Media Server/Cache
+**/Plex Media Server/Crash Reports
+**/Plex Media Server/Diagnostics
+**/Plex Media Server/Codecs
+**/Plex Media Server/Updates
+**/Plex Media Server/Plug-in Support/Caches
+EOF
+  if [[ ${BACKUP_INCLUDE_PLEX_METADATA:-no} != yes ]]; then
+    printf '%s\n' "**/Plex Media Server/Metadata" "**/Plex Media Server/Media" >>"$f"
+  fi
+  printf '%s' "$f"
+}
+
+app_dirs() {   # appdata folders that belong to an app folder
+  case $1 in
+    qbittorrent) printf '%s\n' "$APPDATA/qbittorrent" "$APPDATA/gluetun" ;;
+    immich)      ;;                          # database goes in as a dump; photos are on the NAS
+    *)           printf '%s\n' "$APPDATA/$1" ;;
+  esac
+}
+
+forget() {   # forget [extra restic args] – apply the keep policy and free the space
+  restic forget --host "$NAME" --group-by host,tags --prune --quiet \
+    --keep-daily "${1:-${BACKUP_KEEP_DAILY:-7}}" --keep-weekly "${2:-${BACKUP_KEEP_WEEKLY:-4}}" \
+    --keep-monthly "${3:-${BACKUP_KEEP_MONTHLY:-3}}" "${@:4}"
+}
+
+repo_bytes() { restic stats --mode raw-data --json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("total_size",0))' 2>/dev/null || echo 0; }
+
+cmd_run() {
+  exec 8>"$STATE/backup.lock"
+  flock -n 8 || { log "another backup is running"; return 0; }
+  local t0; t0=$(date +%s)
+  command -v restic >/dev/null || { fail_alert backup-failed "Backup failed" "restic is not installed (run: nebula deploy --only backup)"; return 1; }
+  [[ -n $RESTIC_PASSWORD ]] || { fail_alert backup-failed "Backup failed" "No BACKUP_PASSWORD in $NEBULA_CONF"; return 1; }
+  if ! share_ok; then
+    fail_alert backup-failed "Backup skipped: NAS share offline" "$SHARE isn't mounted, so nothing was backed up (backups never go to the local disk)."
+    return 1
+  fi
+  if [[ ! -f $REPO/config ]]; then
+    if ! { mkdir -p "$REPO" && restic init --repository-version 2 >/dev/null; }; then
+      fail_alert backup-failed "Backup failed" "Couldn't create the backup at $REPO"; return 1
+    fi
+    log "Created backup repository $REPO"
+  fi
+
+  rm -rf "$STAGING"; mkdir -p "$STAGING"; chmod 700 "$STAGING"
+  local excl errors=0 app d stopped
+  local -a dirs
+  excl="$(exclude_file)"
+
+  # Immich: a consistent database dump instead of copying Postgres' files
+  if app_enabled immich && docker inspect -f '{{.State.Running}}' immich_postgres 2>/dev/null | grep -q true; then
+    if docker exec immich_postgres pg_dumpall --clean --if-exists -U postgres >"$STAGING/immich-db.sql" 2>"$STAGING/immich-db.err"; then
+      log "Immich database dumped ($(du -h "$STAGING/immich-db.sql" | cut -f1))"
+    else
+      log "Immich database dump failed: $(head -c 300 "$STAGING/immich-db.err")"; errors=$((errors + 1))
+    fi
+  fi
+
+  # 1. system: config, secrets, app folders (compose files, your own apps), the Immich dump
+  # shellcheck disable=SC2153  # NEBULA_ETC comes from lib/common.sh
+  if restic backup --host "$NAME" --tag nebula --tag system --exclude-file "$excl" --quiet \
+       "$NEBULA_ETC" "$STACK_DIR" "$STAGING"; then
+    log "System settings backed up"
+  else
+    log "System backup failed"; errors=$((errors + 1))
+  fi
+
+  # 2. each app's data, with the app stopped for those few seconds
+  while IFS= read -r app; do
+    [[ -n $app ]] || continue
+    dirs=()
+    while IFS= read -r d; do [[ -d $d ]] && dirs+=("$d"); done < <(app_dirs "$app")
+    ((${#dirs[@]})) || continue
+    stopped=0
+    if [[ $NO_STOP != *" $app "* ]] && nebula_compose_app "$app" ps --status running -q 2>/dev/null | grep -q .; then
+      nebula_compose_app "$app" stop -t 30 >/dev/null 2>&1 && stopped=1
+    fi
+    if restic backup --host "$NAME" --tag nebula --tag "app:$app" --exclude-file "$excl" --quiet "${dirs[@]}"; then
+      log "$app backed up"
+    else
+      log "$app backup failed"; errors=$((errors + 1))
+    fi
+    ((stopped)) && nebula_compose_app "$app" start >/dev/null 2>&1
+  done < <(nebula_apps 2>/dev/null)
+  rm -rf "$STAGING"
+
+  # 3. keep 7 daily / 4 weekly / 3 monthly (by default) and stay under BACKUP_MAX_SIZE
+  forget || errors=$((errors + 1))
+  local bytes max
+  bytes=$(repo_bytes); max=$(numfmt --from=iec "${BACKUP_MAX_SIZE:-20G}" 2>/dev/null || echo 21474836480)
+  if ((bytes > max)); then
+    log "Backups use $(numfmt --to=iec "$bytes"), over the ${BACKUP_MAX_SIZE:-20G} cap – keeping fewer old copies"
+    forget 3 2 1 || true
+    bytes=$(repo_bytes)
+    if ((bytes > max)); then
+      fail_alert backup-size "Backups over their size cap" "They use $(numfmt --to=iec "$bytes") (cap ${BACKUP_MAX_SIZE:-20G}) even with fewer old copies. Raise BACKUP_MAX_SIZE or check what grew: sudo nebula backup status"
+    fi
+  else
+    ok_alert backup-size "Backups back under their size cap" "$(numfmt --to=iec "$bytes") used."
+  fi
+
+  # 4. weekly: read back a sample of the data to make sure it can be restored
+  if [[ $(date +%u) == 7 ]]; then
+    restic check --read-data-subset=2% >/dev/null 2>&1 || { log "Backup check found problems"; errors=$((errors + 1)); }
+  fi
+
+  # 5. the second copy (e.g. on nova over Tailscale)
+  if [[ -n ${BACKUP_SECONDARY:-} ]]; then
+    local -a so; mapfile -t so < <(secondary_opts)
+    export RESTIC_FROM_REPOSITORY="$REPO" RESTIC_FROM_PASSWORD="$RESTIC_PASSWORD"
+    if { restic -r "$BACKUP_SECONDARY" "${so[@]}" cat config >/dev/null 2>&1 \
+           || restic -r "$BACKUP_SECONDARY" "${so[@]}" init --repository-version 2 --copy-chunker-params >/dev/null; } \
+       && restic -r "$BACKUP_SECONDARY" "${so[@]}" copy --host "$NAME" --quiet \
+       && RESTIC_REPOSITORY="$BACKUP_SECONDARY" restic "${so[@]}" forget --host "$NAME" --group-by host,tags --prune --quiet \
+            --keep-daily "${BACKUP_KEEP_DAILY:-7}" --keep-weekly "${BACKUP_KEEP_WEEKLY:-4}" --keep-monthly "${BACKUP_KEEP_MONTHLY:-3}"; then
+      log "Second copy updated (${BACKUP_SECONDARY%%:/*})"
+      ok_alert backup-secondary "Second backup copy working again" "Copied to ${BACKUP_SECONDARY#sftp:}."
+    else
+      fail_alert backup-secondary "Second backup copy failed" "Couldn't copy to ${BACKUP_SECONDARY#sftp:} (server off, Tailscale down, or the key not set up: sudo nebula backup key). The NAS copy is fine."
+    fi
+    unset RESTIC_FROM_REPOSITORY RESTIC_FROM_PASSWORD
+  fi
+
+  local secs=$(( $(date +%s) - t0 ))
+  printf '{"time": "%s", "seconds": %d, "bytes": %d, "errors": %d}\n' "$(date -Is)" "$secs" "$bytes" "$errors" >"$STATE/backup-last.json"
+  if ((errors)); then
+    fail_alert backup-failed "Backup finished with $errors error(s)" "See: journalctl -t nebula-backup --since today"
+    return 1
+  fi
+  touch "$STATE/backup-last-success"
+  ok_alert backup-failed "Backups working again" "Backed up in ${secs}s; $(numfmt --to=iec "$bytes") used on the NAS."
+  log "Backup done in ${secs}s – $(numfmt --to=iec "$bytes") used in $REPO"
+}
+
+cmd_status() {
+  printf 'Backups of %s\n  where:   %s\n' "$NAME" "$REPO"
+  if [[ -e $STATE/backup-last-success ]]; then
+    printf '  last OK: %s\n' "$(date -d "@$(stat -c %Y "$STATE/backup-last-success")" '+%a %Y-%m-%d %H:%M')"
+  else
+    printf '  last OK: never\n'
+  fi
+  [[ -e $STATE/backup-last.json ]] && printf '  last run: %s\n' "$(cat "$STATE/backup-last.json")"
+  if share_ok && [[ -f $REPO/config ]]; then
+    printf '  size:    %s (cap %s)\n' "$(numfmt --to=iec "$(repo_bytes)")" "${BACKUP_MAX_SIZE:-20G}"
+    printf '  snapshots: %s\n' "$(restic snapshots --host "$NAME" --json 2>/dev/null | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))' 2>/dev/null || echo '?')"
+  else
+    printf '  (NAS share %s not mounted)\n' "$SHARE"
+  fi
+  [[ -n ${BACKUP_SECONDARY:-} ]] && printf '  second copy: %s\n' "$BACKUP_SECONDARY"
+  printf '  next run:  %s\n' "$(systemctl list-timers nebula-backup.timer --no-legend 2>/dev/null | awk '{print $1, $2, $3}')"
+}
+
+cmd_key() {
+  if [[ ! -f $SSH_KEY ]]; then
+    install -d -m 700 /root/.ssh
+    ssh-keygen -q -t ed25519 -N "" -C "nebula-backup@$NAME" -f "$SSH_KEY"
+  fi
+  local target=${BACKUP_SECONDARY#sftp:} host user path
+  user=${target%%@*}; host=${target#*@}; host=${host%%:*}; path=${target#*:}
+  cat <<EOF
+This server's backup key:
+
+  $(cat "$SSH_KEY.pub")
+
+On the server that keeps the second copy${host:+ ($host)}, run this once as root.
+It creates a "${user:-nebula-backup}" account that can only store files (SFTP, no shell) in ${path%/*}:
+
+  curl -fsSL https://nebula.netecho.ca/receive-backups.sh | sudo bash -s -- "$(cat "$SSH_KEY.pub")" ${path%/*}
+
+Then test it from here:  sudo nebula backup run
+EOF
+}
+
+cmd_password() {
+  local new new2
+  read -r -s -p "New backup password: " new; echo
+  read -r -s -p "Again: " new2; echo
+  [[ -n $new && $new == "$new2" ]] || { echo "Passwords didn't match – nothing changed."; return 1; }
+  local f; f="$(mktemp)"; chmod 600 "$f"; printf '%s' "$new" >"$f"
+  restic key passwd --new-password-file "$f" || { rm -f "$f"; return 1; }
+  if [[ -n ${BACKUP_SECONDARY:-} ]]; then
+    local -a so; mapfile -t so < <(secondary_opts)
+    restic -r "$BACKUP_SECONDARY" "${so[@]}" key passwd --new-password-file "$f" || echo "Second copy not updated – run this again when it's reachable."
+  fi
+  rm -f "$f"
+  sed -i '/^BACKUP_PASSWORD=/d' "$NEBULA_CONF"
+  printf 'BACKUP_PASSWORD=%q\n' "$new" >>"$NEBULA_CONF"
+  echo "Backup password changed. Remember it: a restore on a new server asks for it."
+}
+
+case ${1:-} in
+  run) cmd_run ;;
+  status) cmd_status ;;
+  snapshots) restic snapshots --host "$NAME" ;;
+  check) restic check --read-data-subset=5% ;;
+  key) cmd_key ;;
+  password) cmd_password ;;
+  *) sed -n '2,13p' "$SELF" | sed 's/^# \{0,1\}//'; exit 1 ;;
+esac

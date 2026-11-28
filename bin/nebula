@@ -33,6 +33,10 @@ ${C_BOLD}nebula${C_RESET} – home server toolkit
   ${C_BOLD}NAS${C_RESET}
     mounts               check / repair NAS mounts now (runs the guard)
 
+  ${C_BOLD}Backups${C_RESET}
+    backup run|status|snapshots|check|key|password
+                         nightly restic backups to the NAS (+ second copy)
+
   ${C_BOLD}Info${C_RESET}
     secrets              show generated passwords and API keys (root)
     urls                 list app URLs
@@ -94,6 +98,7 @@ case $cmd in
   upgrade)  need_root upgrade; load_config; nebula_network
             nebula_compose pull && nebula_compose up -d --remove-orphans
             docker image prune -f >/dev/null ;;
+  backup)   need_root backup "$@"; exec /usr/local/sbin/nebula-backup "$@" ;;
   compose)  need_root compose "$@"; load_config
             app="$(nebula_app_for "${1:?usage: nebula compose APP ARGS...}")" || die "No app '$1'"
             shift; nebula_compose_app "$app" "$@" ;;

@@ -4,7 +4,7 @@
 #   install.sh [--config FILE|URL] [--reconfigure] [--non-interactive]
 #              [--only step,step] [--skip step,step]
 #
-# Steps (in order): base network users tailscale nas ups docker stack dockermgr
+# Steps (in order): base network users tailscale nas ups docker stack dockermgr backup
 set -Eeuo pipefail
 
 NEBULA_SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -14,7 +14,7 @@ source "$NEBULA_SRC/lib/common.sh"
 # shellcheck source=lib/wizard.sh
 source "$NEBULA_SRC/lib/wizard.sh"
 
-ALL_STEPS=(base network users tailscale nas ups docker stack dockermgr)
+ALL_STEPS=(base network users tailscale nas ups docker stack dockermgr backup)
 ONLY="" SKIP="" CONFIG_SRC="" RECONFIGURE=0
 
 usage() { sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }

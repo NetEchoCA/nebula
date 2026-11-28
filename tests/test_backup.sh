@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+# End-to-end backup with the real restic (skipped if restic isn't installed): a fake
+# server layout, nightly run, excludes, second copy, re-run and restore.
+set -Eeuo pipefail
+cd "$(dirname "$0")/.."
+command -v restic >/dev/null || { echo "restic not installed – skipped"; exit 0; }
+T="$(mktemp -d)"
+# shellcheck disable=SC2329  # called by the trap
+cleanup() { [[ -n $T && $T == /tmp/* ]] && rm -rf -- "$T"; }
+trap cleanup EXIT
+fail=0
+check() { if [[ $2 == "$3" ]]; then echo "ok   $1"; else echo "FAIL $1: got '$2' want '$3'"; fail=1; fi; }
+truth() { local what=$1; shift; if "$@"; then echo "ok   $what"; else echo "FAIL $what"; fail=1; fi; }
+
+P="$T/appdata/plex/Library/Application Support/Plex Media Server"
+mkdir -p "$T"/{etc,state,nas,second,home/docker/sonarr} "$T"/appdata/sonarr/{logs,MediaCover,Backups} \
+         "$P"/{Cache,Metadata,"Plug-in Support/Databases"}
+echo api >"$T/appdata/sonarr/config.xml"; echo db >"$T/appdata/sonarr/sonarr.db"
+echo l >"$T/appdata/sonarr/logs/sonarr.txt"; echo i >"$T/appdata/sonarr/MediaCover/1.jpg"; echo z >"$T/appdata/sonarr/Backups/b.zip"
+echo prefs >"$P/Preferences.xml"; echo plexdb >"$P/Plug-in Support/Databases/com.plexapp.plugins.library.db"
+head -c 100000 /dev/urandom >"$P/Metadata/big"; echo c >"$P/Cache/x"
+echo "services: {}" >"$T/home/docker/sonarr/compose.yml"
+printf 'sonarr\nplex\n' >"$T/home/docker/enabled-apps"
+cat >"$T/etc/nebula.conf" <<EOF
+ADMIN_USER=netecho
+NAS_SHARES="media=$T/nas"
+MEDIA_ROOT="$T/nas"
+APPS="sonarr plex"
+NEBULA_HOME="$T"
+APPDATA="$T/appdata"
+DOCKER_ROOT="$T/home/docker"
+BACKUP=yes
+BACKUP_PASSWORD='Admin Pass 1!'
+BACKUP_SECONDARY="$T/second/repo"
+SERVER_HOSTNAME=nebula-test
+EOF
+printf '#!/bin/sh\necho "$*" >> "%s/sent"\n' "$T" >"$T/notify"; chmod +x "$T/notify"
+export NEBULA_ETC="$T/etc" NEBULA_CONF="$T/etc/nebula.conf" NEBULA_SECRETS="$T/etc/secrets.env" \
+       NEBULA_STATE="$T/state" NEBULA_LOG="$T/log" NEBULA_NOTIFY="$T/notify" \
+       NEBULA_BACKUP_NO_MOUNTCHECK=1 RESTIC_CACHE_DIR="$T/cache"
+
+bash bin/nebula-backup run >"$T/run1.log" 2>&1 || { cat "$T/run1.log"; echo "FAIL first run"; exit 1; }
+echo "ok   first run"
+bash bin/nebula-backup run >"$T/run2.log" 2>&1 || { cat "$T/run2.log"; echo "FAIL second run"; exit 1; }
+echo "ok   second run"
+
+export RESTIC_REPOSITORY="$T/nas/backups/nebula/nebula-test" RESTIC_PASSWORD='Admin Pass 1!'
+tags="$(restic snapshots --json | python3 -c 'import json,sys; print(" ".join(sorted({t for s in json.load(sys.stdin) for t in s["tags"] if t != "nebula"})))')"
+check "snapshot per app + system" "$tags" "app:plex app:sonarr system"
+count="$(restic snapshots --json | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))')"
+# restic (0.17+) also keeps the oldest snapshot until 7 days of history exist, so two
+# runs on day one leave 2 per tag; after a week extra same-day snapshots are pruned.
+check "re-run kept within policy" "$count" "6"
+files="$(restic ls latest --tag app:sonarr | grep "^$T/appdata" | sed "s#$T##" | sort | tr '\n' ' ')"
+check "sonarr: settings + db, no logs/posters/zips" "$files" "/appdata /appdata/sonarr /appdata/sonarr/config.xml /appdata/sonarr/sonarr.db "
+plex="$(restic ls latest --tag app:plex | grep -cE 'Metadata|/Cache' || true)"
+check "plex: metadata + cache left out" "$plex" "0"
+truth "plex: database kept" grep -q 'com.plexapp.plugins.library.db' <(restic ls latest --tag app:plex)
+truth "system: config backed up" grep -q "$T/etc/nebula.conf" <(restic ls latest --tag system)
+second="$(RESTIC_REPOSITORY="$T/second/repo" restic snapshots --json | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))')"
+check "second copy has the same snapshots" "$second" "6"
+truth "success recorded" test -e "$T/state/backup-last-success"
+
+mkdir -p "$T/restore"
+restic restore latest --tag app:sonarr --target "$T/restore" >/dev/null
+check "restore brings the data back" "$(cat "$T/restore$T/appdata/sonarr/sonarr.db")" "db"
+
+# offline share: nothing written, one alert
+export NEBULA_BACKUP_NO_MOUNTCHECK=0
+truth "refuses when the share isn't mounted" bash -c '! bash bin/nebula-backup run >/dev/null 2>&1' 
+bash bin/nebula-backup run >/dev/null 2>&1 || true
+check "one alert for the offline share" "$(grep -c 'NAS share offline' "$T/sent")" "1"
+exit $fail

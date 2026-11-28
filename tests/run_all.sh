@@ -9,6 +9,7 @@ run bash tests/lint.sh
 run "${PYTHON:-python3}" -m unittest discover -s tests
 run bash tests/test_wizard_nas.sh
 run bash tests/test_ups.sh
+run bash tests/test_backup.sh
 rm -f /tmp/nebula-test.$$
 ((rc)) && echo "SOME TESTS FAILED" || echo "ALL TESTS PASSED"
 exit $rc

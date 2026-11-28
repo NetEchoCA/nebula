@@ -26,6 +26,7 @@ WIZARD_VARS=(
   OPENVPN_USER OPENVPN_PASSWORD SERVER_COUNTRIES
   USENET_HOST USENET_PORT USENET_SSL USENET_USERNAME USENET_PASSWORD USENET_CONNECTIONS
   NZBGEEK_API_KEY PROWLARR_INDEXERS
+  BACKUP BACKUP_SHARE BACKUP_PASSWORD BACKUP_SECONDARY
   UPS_MODE UPS_NAS_HOST UPS_NAS_TYPE UPS_NAME UPS_USER UPS_PASSWORD UPS_SHUTDOWN_AFTER
   NOTIFY_URL NOTIFY_TOKEN NPM_EMAIL NPM_PASSWORD DOCKERMGR_WEB_USER DOCKERMGR_WEB_PASSWORD SERVER_LABEL BASE_DOMAIN DOMAIN CLOUDFLARE_DNS_API_TOKEN DOCKERMGR_WEB DOCKERMGR_WEB_REPO DOCKERMGR_WEB_TOKEN
   TAILSCALE TS_AUTHKEY TS_ADVERTISE_ROUTES TS_API_KEY TS_SSH
@@ -202,6 +203,62 @@ wizard_nas() {
   ok "NAS: ${NAS_SHARES// /, }  (media in $MEDIA_ROOT)"
 }
 
+wizard_backup() {
+  tprintf '\n%s-- Backups --%s\n' "$C_BOLD" "$C_RESET"
+  if [[ -z ${NAS_SHARES:-} ]]; then
+    info "No NAS shares, so no backups (they're stored on the NAS)."; BACKUP=no; return 0
+  fi
+  info "Every night: this server's settings, every app's settings + database and the Immich database"
+  info "(typically 1-5 GB, then tens of MB a night; old copies pruned; capped at ${BACKUP_MAX_SIZE:-20G})."
+  [[ -f $NEBULA_CONF ]] || BACKUP=yes
+  ask_yn BACKUP "Back up to the NAS every night?"
+  [[ $BACKUP == yes ]] || return 0
+
+  local -a mps=() ; local entry i def=1 pick
+  for entry in $NAS_SHARES; do mps+=("${entry#*=}"); done
+  if ((${#mps[@]} > 1)); then
+    for i in "${!mps[@]}"; do
+      tprintf '    %d) %s\n' $((i + 1)) "${mps[$i]}"
+      [[ ${mps[$i]} == "${BACKUP_SHARE:-}" || ( -z ${BACKUP_SHARE:-} && ${mps[$i],,} == *backup* ) ]] && def=$((i + 1))
+    done
+    ask pick "Which share keeps the backups?" "$def"
+    [[ $pick =~ ^[0-9]+$ ]] && ((pick >= 1 && pick <= ${#mps[@]})) && BACKUP_SHARE="${mps[$((pick - 1))]}"
+  else
+    BACKUP_SHARE="${mps[0]}"
+  fi
+  info "Stored in $BACKUP_SHARE/${BACKUP_PATH:-backups/nebula}/${SERVER_HOSTNAME:-$(hostname -s)}"
+
+  if [[ -z ${BACKUP_PASSWORD:-} ]]; then
+    local pw2=""
+    if [[ -n ${WIZ_ADMIN_PW:-} ]]; then
+      ask_secret pw2 "Backup password (blank = the same as $ADMIN_USER's password)"
+      BACKUP_PASSWORD="${pw2:-$WIZ_ADMIN_PW}"
+    else
+      while [[ -z $pw2 ]]; do ask_secret pw2 "Backup password (you'll need it to restore on a new server)"; have_tty || break; done
+      BACKUP_PASSWORD="$pw2"
+    fi
+  else
+    ask_secret BACKUP_PASSWORD "Backup password"
+  fi
+  warn "Keep the backup password somewhere safe (e.g. your password manager): a restore asks for it, and it can't be recovered."
+
+  local host=""
+  if [[ ${BACKUP_SECONDARY:-} == sftp:* ]]; then host="${BACKUP_SECONDARY#sftp:}"; host="${host#*@}"; host="${host%%:*}"; fi
+  ask host "Also keep a second copy on another server over SSH/Tailscale? Its name, e.g. nova (blank = no)" "$host"
+  if [[ -n $host ]]; then
+    local ruser="nebula-backup" rdir="/srv/nebula-backups"
+    if [[ ${BACKUP_SECONDARY:-} == sftp:* ]]; then
+      ruser="${BACKUP_SECONDARY#sftp:}"; ruser="${ruser%%@*}"
+      rdir="${BACKUP_SECONDARY#*:*:}"; rdir="${rdir%/*}"
+    fi
+    ask rdir "Folder on $host for the copies" "$rdir"
+    BACKUP_SECONDARY="sftp:$ruser@$host:${rdir%/}/${SERVER_HOSTNAME:-$(hostname -s)}"
+    info "After setup, \`sudo nebula backup key\` prints the one command to run on $host to accept the copies."
+  else
+    BACKUP_SECONDARY=""
+  fi
+}
+
 wizard_ups() {
   tprintf '\n%s-- UPS (battery backup) --%s\n' "$C_BOLD" "$C_RESET"
   tprintf '    1) no UPS\n    2) plugged into this server by USB\n    3) plugged into a NAS that shares it over the network\n'
@@ -283,6 +340,7 @@ run_wizard() {
     local pw=""
     ask_secret pw "Password for $ADMIN_USER (blank = generate one)"
     [[ -n $pw ]] && ADMIN_PASSWORD_HASH="$(openssl passwd -6 -stdin <<<"$pw")"
+    WIZ_ADMIN_PW="$pw"          # offered as the backup password below
   fi
   ask SUDO_USERS "Any other admin logins to create, space separated (blank = none)"
   local u others=()
@@ -291,6 +349,7 @@ run_wizard() {
   ask SSH_GITHUB_KEYS "Import SSH keys from GitHub user (blank = skip)"
 
   wizard_nas
+  wizard_backup
 
   printf '\n%s-- Apps --%s\n' "$C_BOLD" "$C_RESET" >/dev/tty
   local a sel=() v

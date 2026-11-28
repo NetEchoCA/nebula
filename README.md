@@ -111,6 +111,44 @@ share so the *arr apps can hardlink instead of copy:
 
 Hardlinks over SMB depend on the NAS. If yours doesn't support them, the *arr apps fall back to copying.
 
+## Backups
+
+Each night at `BACKUP_TIME` (04:00), [restic](https://restic.net) backs up the following to
+`<share>/backups/nebula/<server>` on the NAS:
+
+* `/etc/nebula` (config and secrets) and every app folder in `DOCKER_ROOT`;
+* each app's settings and database. Each app is stopped for a few seconds so the copy is consistent;
+* a dump of the Immich database.
+
+Left out: caches, logs, the *arr apps' own backup zips and poster caches, and Plex's metadata and
+thumbnail cache (rebuilt from your library; set `BACKUP_INCLUDE_PLEX_METADATA=yes` to include it). Photos
+and media are already on the NAS.
+
+**Space.** restic compresses the data and stores identical files only once. A first backup is typically
+1–5 GB, and each night adds tens of MB. It keeps 7 daily, 4 weekly and 3 monthly copies. If the backups
+grow past `BACKUP_MAX_SIZE` (20G), fewer old copies are kept and you get an alert.
+
+**Safety.** It only runs when the share is mounted, so it never writes to the local disk. A failed or
+missed backup sends an alert, and every Sunday it reads back a sample of the data to make sure it can be
+restored.
+
+**Password.** The wizard offers the admin account's password. The copy nebula keeps for the nightly runs is
+readable only by root. You need it to restore, so keep it somewhere safe. Change it with
+`sudo nebula backup password`.
+
+**Second copy (optional).** `BACKUP_SECONDARY=sftp:nebula-backup@nova:/srv/nebula-backups/<server>` copies
+each night's backup to another server over SSH, for example nova over Tailscale, with the same retention.
+`sudo nebula backup key` prints a one-line command to run once on that server:
+
+```bash
+curl -fsSL https://nebula.netecho.ca/receive-backups.sh | sudo bash -s -- "<key>" /srv/nebula-backups
+```
+
+That command creates an SFTP-only account for the backups, with no shell. The receiving server doesn't
+need to be a nebula server.
+
+Commands: `sudo nebula backup status | run | snapshots | check | key | password`.
+
 ## UPS
 
 The wizard asks how the UPS is connected:
@@ -180,4 +218,6 @@ python3 -m unittest discover -s tests -v   # engine tests (YAML, compose, presee
 bash tests/lint.sh                          # bash -n + shellcheck (if installed)
 bash tests/test_wizard_nas.sh               # wizard NAS probe against a fake smbclient
 bash tests/test_ups.sh                      # UPS (NUT) config + alerts without NUT installed
+bash tests/test_backup.sh                   # real restic backup, second copy, restore (needs restic)
+bash tests/run_all.sh                       # everything
 ```

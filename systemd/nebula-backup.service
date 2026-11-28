@@ -1,0 +1,11 @@
+[Unit]
+Description=Nebula backup (restic to the NAS, optional second copy)
+Wants=network-online.target
+After=network-online.target remote-fs.target docker.service nebula-mount-guard.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/nebula-backup run
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=6h

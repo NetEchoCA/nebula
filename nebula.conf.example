@@ -55,6 +55,25 @@ SMB_CREDENTIALS_FILE=""            # blank = /home/$ADMIN_USER/.smbcredentials
 # share are also stopped while it is down and started again when it is back.
 NAS_STOP_APPS_WHEN_DOWN="yes"
 
+# ---- Backups (restic) -------------------------------------------------------
+# Nightly: /etc/nebula, the app folders, each app's settings + database (apps
+# are stopped a few seconds each) and an Immich database dump. Caches, logs and
+# Plex's metadata cache are skipped; media/photos are on the NAS already.
+# Typically 1-5 GB, growing by tens of MB a night.
+BACKUP="no"                        # the wizard suggests "yes" when there's a NAS
+BACKUP_SHARE=""                    # NAS mountpoint for the backups; blank = the media share
+BACKUP_PATH="backups/nebula"       # inside that share; each server gets its own folder
+BACKUP_PASSWORD=""                 # restic password – needed to restore on a new server!
+BACKUP_TIME="04:00"
+BACKUP_KEEP_DAILY="7"
+BACKUP_KEEP_WEEKLY="4"
+BACKUP_KEEP_MONTHLY="3"
+BACKUP_MAX_SIZE="20G"              # if exceeded: keep fewer old copies, then alert
+BACKUP_INCLUDE_PLEX_METADATA="no"  # Plex's metadata/thumbnails (can be tens of GB; rebuilt anyway)
+# Optional second copy on another server over SSH (e.g. nova over Tailscale). Set it
+# up there with the command `sudo nebula backup key` prints.
+BACKUP_SECONDARY=""                # e.g. sftp:nebula-backup@nova:/srv/nebula-backups/<this server>
+
 # ---- UPS (Network UPS Tools) ------------------------------------------------
 # Shut the server down cleanly before a UPS battery runs flat.
 UPS_MODE="none"                    # none | usb (plugged into this server) | nas (shared by a NAS)
