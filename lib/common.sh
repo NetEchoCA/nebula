@@ -128,6 +128,19 @@ nas_shares() {
   done
 }
 
+# apt-get update that survives one broken third-party source (e.g. a dead vendor repo):
+# warn, name the source, carry on – Debian's own lists still update.
+apt_update() {
+  local out rc=0
+  out="$(apt-get update -qq 2>&1)" || rc=$?
+  if ((rc)); then
+    local bad
+    bad="$(grep -oE "https?://[^ ']+" <<<"$out" | sort -u | head -3 | tr '\n' ' ')"
+    warn "apt update had errors from: ${bad:-a package source} – continuing (fix or remove that source in /etc/apt/sources.list.d)"
+  fi
+  return 0
+}
+
 apt_install() {
   DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "$@" >/dev/null
 }

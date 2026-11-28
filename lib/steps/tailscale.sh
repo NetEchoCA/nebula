@@ -99,7 +99,7 @@ step_tailscale() {
       -o /usr/share/keyrings/tailscale-archive-keyring.gpg
     curl -fsSL "https://pkgs.tailscale.com/stable/$distro/$codename.tailscale-keyring.list" \
       -o /etc/apt/sources.list.d/tailscale.list
-    apt-get update -qq
+    apt_update
     apt_install tailscale
     ok "Tailscale installed"
   fi

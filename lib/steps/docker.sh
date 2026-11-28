@@ -22,7 +22,7 @@ Signed-By: /etc/apt/keyrings/docker.asc
 EOF
     # Remove distro packages that conflict with docker-ce
     apt-get remove -y -qq docker.io docker-compose docker-doc podman-docker containerd runc >/dev/null 2>&1 || true
-    apt-get update -qq
+    apt_update
     apt_install docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
     changed=1
     ok "Docker installed: $(docker --version)"

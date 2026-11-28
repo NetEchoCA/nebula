@@ -20,7 +20,7 @@ _gpu_setup() {
          && curl -fsSL https://nvidia.github.io/libnvidia-container/stable/deb/nvidia-container-toolkit.list \
            | sed 's#deb https://#deb [signed-by=/usr/share/keyrings/nvidia-container-toolkit-keyring.gpg] https://#g' \
            >/etc/apt/sources.list.d/nvidia-container-toolkit.list \
-         && apt-get update -qq && apt_install nvidia-container-toolkit \
+         && apt_update && apt_install nvidia-container-toolkit \
          && nvidia-ctk runtime configure --runtime=docker >/dev/null && systemctl restart docker; then
         ok "NVIDIA Container Toolkit installed"
       else

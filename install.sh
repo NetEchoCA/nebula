@@ -60,7 +60,7 @@ printf '%s\n' "$C_RESET"
 # ---- configuration -----------------------------------------------------------
 if [[ -n $CONFIG_SRC ]]; then
   if [[ $CONFIG_SRC =~ ^https?:// ]]; then
-    command -v curl >/dev/null || { apt-get update -qq; apt_install curl ca-certificates; }
+    command -v curl >/dev/null || { apt_update; apt_install curl ca-certificates; }
     curl -fsSL "$CONFIG_SRC" -o "$NEBULA_CONF.new" || die "Could not download $CONFIG_SRC"
   else
     cp "$CONFIG_SRC" "$NEBULA_CONF.new"

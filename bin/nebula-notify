@@ -17,6 +17,7 @@ title=${1:-nebula}; msg=${2:-$title}
 # shellcheck disable=SC1090
 [[ -r $CONF ]] && source "$CONF"
 [[ -n ${NOTIFY_URL:-} ]] || exit 0
+[[ $NOTIFY_URL == *://* ]] || NOTIFY_URL="https://$NOTIFY_URL"     # "ntfy.sh/topic" works too
 host="$(hostname -s)"
 args=(-fsS -m 15 -H "Title: $host: $title" -H "Priority: $prio")
 [[ -n $tags ]] && args+=(-H "Tags: $tags")

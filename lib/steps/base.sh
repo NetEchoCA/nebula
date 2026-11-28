@@ -6,7 +6,7 @@ step_base() {
 
   export DEBIAN_FRONTEND=noninteractive
   info "Updating packages (this can take a minute on a fresh install)..."
-  apt-get update -qq
+  apt_update
   if is_yes "${ADOPTED:-no}"; then
     info "Adopted server: no system upgrade (its own updates stay in charge); only installing what nebula needs"
   else

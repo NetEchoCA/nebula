@@ -131,6 +131,7 @@ wizard_adopt() {
   NOTIFY_URL=$keep_notify
   tprintf '\n%s-- Alerts --%s\n' "$C_BOLD" "$C_RESET"
   ask NOTIFY_URL "ntfy topic URL for this server's alerts (blank = none)" "$NOTIFY_URL"
+  [[ -z $NOTIFY_URL || $NOTIFY_URL == *://* ]] || NOTIFY_URL="https://$NOTIFY_URL"
   wizard_ups
 
   adopt_write_config

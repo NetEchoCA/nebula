@@ -608,6 +608,7 @@ run_wizard() {
     tprintf '  On ntfy.sh anyone who knows a topic name can read it, so keep the random part.\n'
     tprintf '  Self-hosted ntfy? Use its address instead, e.g. https://ntfy.example.com/alerts\n'
     ask NOTIFY_URL "ntfy topic URL" "$topic_default"
+    [[ $NOTIFY_URL == *://* ]] || NOTIFY_URL="https://$NOTIFY_URL"
     [[ $NOTIFY_URL == https://ntfy.sh/* ]] || ask_secret NOTIFY_TOKEN "Access token for that server (blank = none)"
     tprintf '  In the ntfy app: + (subscribe) -> topic %s%s%s' "$C_BOLD" "${NOTIFY_URL##*/}" "$C_RESET"
     [[ $NOTIFY_URL == https://ntfy.sh/* ]] || tprintf ', server %s' "${NOTIFY_URL%/*}"
