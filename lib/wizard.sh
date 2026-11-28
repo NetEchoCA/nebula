@@ -25,6 +25,26 @@ WIZARD_VARS=(
   TAILSCALE TS_AUTHKEY TS_ADVERTISE_ROUTES TS_API_KEY TS_SSH
 )
 
+cloudflare_token_help() {
+  local b=$C_BOLD r=$C_RESET c=$C_CYAN
+  cat >/dev/tty <<EOF
+
+  ${b}How to create the Cloudflare API token${r} (takes about a minute)
+    1. Open ${c}https://dash.cloudflare.com/profile/api-tokens${r}
+       (Cloudflare dashboard -> profile icon, top right -> My Profile -> API Tokens)
+    2. Click ${b}Create Token${r}, then ${b}Use template${r} next to ${b}"Edit zone DNS"${r}
+    3. Permissions: leave it as  Zone | DNS | Edit
+    4. Zone Resources: ${b}Include -> Specific zone -> $BASE_DOMAIN${r}
+    5. Leave the rest as is, click ${b}Continue to summary${r}, then ${b}Create Token${r}
+    6. Copy the token (Cloudflare shows it only once) and paste it below.
+       Typing is hidden; you'll be asked to paste it twice.
+
+  Use an API ${b}Token${r}, not the "Global API Key". nebula uses it to create the
+  *.$SERVER_LABEL.$BASE_DOMAIN DNS record and to prove to Let's Encrypt that you own the domain.
+
+EOF
+}
+
 run_wizard() {
   step "Setup wizard"
   info "Press Enter to accept the [default]. Everything can be changed later in $NEBULA_CONF."
@@ -143,8 +163,7 @@ run_wizard() {
       ask BASE_DOMAIN "Base domain (its DNS must be on Cloudflare)"
       DOMAIN=""
       info "Homepage: https://home.$SERVER_LABEL.$BASE_DOMAIN   Sonarr: https://sonarr.$SERVER_LABEL.$BASE_DOMAIN  ..."
-      printf '  Cloudflare token: dash.cloudflare.com/profile/api-tokens -> Create Token -> "Edit zone DNS",\n  zone %s. It issues the certificate and creates the *.%s.%s DNS record.\n' \
-        "$BASE_DOMAIN" "$SERVER_LABEL" "$BASE_DOMAIN" >/dev/tty
+      [[ -z ${CLOUDFLARE_DNS_API_TOKEN:-} ]] && cloudflare_token_help
       ask_secret CLOUDFLARE_DNS_API_TOKEN "Cloudflare API token (blank = plain http, no certificate)"
       while [[ -n $CLOUDFLARE_DNS_API_TOKEN && -z $APP_EMAIL ]]; do
         ask APP_EMAIL "Email for Let's Encrypt expiry notices (also the NPM login)"
