@@ -3,7 +3,7 @@
 #
 # Optionally (TS_ADVERTISE_ROUTES=auto or CIDRs) the server is also a SUBNET ROUTER for
 # your LAN: from any tailnet device you use the normal LAN addresses – http://192.168.1.50:8989,
-# the NAS at 192.168.1.137, the printer – as if you were at home. Off by default: only one
+# the NAS, the printer – as if you were at home. Off by default: only one
 # machine per LAN needs to advertise it (e.g. nova already does on the home LAN).
 # Re-running with it turned off withdraws a previously advertised route.
 #

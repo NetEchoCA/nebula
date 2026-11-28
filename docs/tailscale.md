@@ -6,7 +6,7 @@ and the server becomes a **subnet router** for its LAN. From your phone or lapto
 the same addresses as at home:
 
 - `http://192.168.1.50:3000` for Homepage. Every Homepage link already uses the LAN IP.
-- `\\192.168.1.137\media` for the NAS.
+- `\\<NAS IP>\<share>` for the NAS.
 - Anything else on the LAN, even devices that can't run Tailscale (printers, cameras, the router).
 
 LAN devices see this traffic coming from the server's LAN IP (Tailscale's default SNAT), so they need no

@@ -84,7 +84,7 @@ _wizard_nas_manual() {
 
 wizard_nas() {
   tprintf '\n%s-- NAS --%s\n' "$C_BOLD" "$C_RESET"
-  ask NAS_HOST "NAS address, e.g. 192.168.1.137 (blank = no NAS)"
+  ask NAS_HOST "NAS address (IP or hostname, blank = no NAS)"
   if [[ -z $NAS_HOST ]]; then
     NAS_SHARES=""
     ask MEDIA_ROOT "Folder holding media + downloads (mounted as /data in apps)"

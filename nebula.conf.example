@@ -29,7 +29,7 @@ SSH_GITHUB_KEYS=""                 # optional GitHub username: its public keys a
 SSH_DISABLE_PASSWORD="no"          # "yes" = key-only SSH (only applied once keys are installed)
 
 # ---- NAS (CIFS/SMB) ---------------------------------------------------------
-NAS_HOST="192.168.1.137"
+NAS_HOST=""                        # IP or hostname of your NAS; blank = no NAS
 # remote_share=local_mountpoint pairs, space separated.
 # A remote share may include a sub-folder: "photos/immich=/mnt/nas/photos"
 NAS_SHARES="media=/mnt/nas/media"
