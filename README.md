@@ -75,6 +75,15 @@ To run it unattended, use `deploy.sh | sh -s -- --config https://…/my.conf` (a
 * Bazarr subtitle languages and providers.
 * Plex, if you skipped the sign-in: run `sudo nebula plex-login`.
 
+## NAS setup in the wizard
+
+You only give the wizard the NAS address and login. It then:
+
+1. **Checks the login** right away, and explains failures (wrong password, wrong address, SMB turned off) before asking again.
+2. **Lists the shares** on the NAS as a numbered list, and you pick the ones to mount. Each is mounted at `/mnt/nas/<share>`.
+3. **Asks which share holds your media and downloads**, if you picked more than one.
+4. **Looks inside that share**, one level deep (e.g. `Media/Movies`). It suggests your existing Movies, TV, Music and downloads folders (`TV Shows`, `Series`, `Films`, `Downloads/...` and so on), and you press Enter to accept or type another folder. Nothing on the NAS is changed during the wizard.
+
 ## NAS protection
 
 This stops apps from filling the local disk when the NAS is offline.
@@ -136,4 +145,5 @@ the Cloudflare record, and pointing nebula at dockermgr-web.
 ```bash
 python3 -m unittest discover -s tests -v   # engine tests (YAML, compose, preseed, homepage)
 bash tests/lint.sh                          # bash -n + shellcheck (if installed)
+bash tests/test_wizard_nas.sh               # wizard NAS probe against a fake smbclient
 ```

@@ -17,6 +17,7 @@ declare -A APP_DESC=(
 WIZARD_VARS=(
   SERVER_HOSTNAME TIMEZONE ADMIN_USER ADMIN_PASSWORD_HASH SUDO_USERS SSH_GITHUB_KEYS
   NAS_HOST NAS_SHARES SMB_USERNAME SMB_PASSWORD SMB_DOMAIN SMB_VERSION
+  LIB_MOVIES LIB_TV LIB_MUSIC DL_TORRENTS DL_USENET
   MEDIA_ROOT PHOTOS_ROOT APPS APP_USERNAME APP_PASSWORD APP_EMAIL
   QBIT_VPN VPN_SERVICE_PROVIDER VPN_TYPE WIREGUARD_PRIVATE_KEY WIREGUARD_ADDRESSES
   OPENVPN_USER OPENVPN_PASSWORD SERVER_COUNTRIES
@@ -44,6 +45,157 @@ cloudflare_token_help() {
   *.$SERVER_LABEL.$BASE_DOMAIN DNS record and to prove to Let's Encrypt that you own the domain.
 
 EOF
+}
+
+# ---- NAS: log in, list the shares, look inside the media share -------------
+_mp_for_share() {   # /mnt/nas/<share>, or the mountpoint already configured for it
+  local share=$1 entry
+  for entry in ${NAS_SHARES_BEFORE:-${NAS_SHARES:-}}; do
+    [[ ${entry%%=*} == "$share" ]] && { printf '%s' "${entry#*=}"; return 0; }
+  done
+  printf '/mnt/nas/%s' "$(tr '[:upper:]' '[:lower:]' <<<"$share" | tr -c 'a-z0-9._-' '-' | sed 's/-*$//')"
+}
+
+_ensure_smbclient() {
+  command -v smbclient >/dev/null 2>&1 && return 0
+  info "Installing the SMB client so the wizard can look at your NAS (one moment)..."
+  { apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends smbclient; } >/dev/null 2>&1
+  command -v smbclient >/dev/null 2>&1
+}
+
+_smb_authfile() {
+  local f
+  [[ -n ${SMB_USERNAME:-} ]] || { printf -- '-'; return 0; }
+  f="$(mktemp "${NEBULA_ETC:-/tmp}/.smbprobe.XXXXXX")"
+  chmod 600 "$f"
+  {
+    printf 'username = %s\npassword = %s\n' "$SMB_USERNAME" "${SMB_PASSWORD:-}"
+    if [[ -n ${SMB_DOMAIN:-} ]]; then printf 'domain = %s\n' "$SMB_DOMAIN"; fi
+  } >"$f"
+  printf '%s' "$f"
+}
+
+_wizard_nas_manual() {
+  ask NAS_SHARES "Shares as share=mountpoint, space separated"
+  local first_mp="${NAS_SHARES%% *}"; first_mp="${first_mp#*=}"
+  [[ -n $first_mp && $MEDIA_ROOT == /mnt/nas/media && " $NAS_SHARES " != *"=/mnt/nas/media "* ]] && MEDIA_ROOT="$first_mp"
+  ask MEDIA_ROOT "Folder holding media + downloads (mounted as /data in apps)"
+}
+
+wizard_nas() {
+  tprintf '\n%s-- NAS --%s\n' "$C_BOLD" "$C_RESET"
+  ask NAS_HOST "NAS address, e.g. 192.168.1.137 (blank = no NAS)"
+  if [[ -z $NAS_HOST ]]; then
+    NAS_SHARES=""
+    ask MEDIA_ROOT "Folder holding media + downloads (mounted as /data in apps)"
+    return 0
+  fi
+  if ! _ensure_smbclient; then
+    warn "Couldn't install smbclient to look at the NAS – enter the details by hand."
+    ask SMB_USERNAME "NAS username"; ask_secret SMB_PASSWORD "NAS password"
+    _wizard_nas_manual
+    return 0
+  fi
+
+  # 1. Log in and list the shares (asks again until it works or you give up)
+  local auth="" PROBE_OK=0 PROBE_ERROR="" PROBE_SHARES="" again
+  while true; do
+    ask SMB_USERNAME "NAS username (blank = guest)"
+    [[ -n $SMB_USERNAME ]] && ask_secret SMB_PASSWORD "NAS password for $SMB_USERNAME"
+    [[ -n $auth && $auth != - ]] && rm -f "$auth"
+    auth="$(_smb_authfile)"
+    info "Connecting to $NAS_HOST..."
+    eval "$(nebula_py smb-shares "$NAS_HOST" "$auth")"
+    [[ $PROBE_OK == 1 ]] && break
+    warn "$PROBE_ERROR"
+    if ! have_tty; then break; fi
+    if [[ $PROBE_ERROR == *"reach"* || $PROBE_ERROR == *"find a NAS"* || $PROBE_ERROR == *"no file sharing"* ]]; then
+      ask NAS_HOST "NAS address"
+    fi
+    again=yes; ask_yn again "Try again?"
+    [[ $again == yes ]] || break
+  done
+  if [[ $PROBE_OK != 1 ]]; then
+    [[ -n $auth && $auth != - ]] && rm -f "$auth"
+    warn "Continuing without checking the NAS – enter the shares by hand."
+    _wizard_nas_manual
+    return 0
+  fi
+  ok "Logged in to $NAS_HOST"
+
+  # 2. Pick the shares to mount
+  local -a shares=() picked=()
+  local i n def="" sh
+  mapfile -t shares <<<"$PROBE_SHARES"
+  tprintf '  Shares on %s:\n' "$NAS_HOST"
+  for i in "${!shares[@]}"; do
+    tprintf '    %2d) %s\n' $((i + 1)) "${shares[$i]}"
+    if [[ " ${NAS_SHARES:-} " == *" ${shares[$i]}="* ]]; then def+="$((i + 1)) "; fi
+  done
+  if [[ -z $def ]]; then
+    for i in "${!shares[@]}"; do [[ ${shares[$i],,} == media ]] && def="$((i + 1))"; done
+    [[ -n $def ]] || def=1
+  fi
+  local pick=""
+  while true; do
+    ask pick "Shares to mount (numbers, space separated)" "${def% }"
+    picked=()
+    for n in $pick; do
+      if [[ $n =~ ^[0-9]+$ ]] && ((n >= 1 && n <= ${#shares[@]})); then
+        sh="${shares[$((n - 1))]}"
+        if [[ $sh == *" "* ]]; then warn "Share '$sh' has a space in its name – not supported, skipped"; continue; fi
+        picked+=("$sh")
+      fi
+    done
+    ((${#picked[@]})) && break
+    warn "Pick at least one share by its number."
+    have_tty || { picked=("${shares[0]}"); break; }
+  done
+  local NAS_SHARES_BEFORE="${NAS_SHARES:-}"
+  NAS_SHARES=""
+  for sh in "${picked[@]}"; do NAS_SHARES+="$sh=$(_mp_for_share "$sh") "; done
+  NAS_SHARES="${NAS_SHARES% }"
+
+  # 3. Which share holds the media + downloads?
+  local media="${picked[0]}"
+  if ((${#picked[@]} > 1)); then
+    local mdef=1
+    tprintf '  Mounting:\n'
+    for i in "${!picked[@]}"; do
+      tprintf '    %2d) %s -> %s\n' $((i + 1)) "${picked[$i]}" "$(_mp_for_share "${picked[$i]}")"
+      [[ ${picked[$i],,} == media ]] && mdef=$((i + 1))
+    done
+    local mnum=""
+    ask mnum "Which one holds your movies/TV/downloads? (number)" "$mdef"
+    [[ $mnum =~ ^[0-9]+$ ]] && ((mnum >= 1 && mnum <= ${#picked[@]})) && media="${picked[$((mnum - 1))]}"
+  fi
+  MEDIA_ROOT="$(_mp_for_share "$media")"
+
+  # 4. Look inside it and confirm the folders
+  local PROBE_DIRS="" PROBE_MOVIES="" PROBE_TV="" PROBE_MUSIC="" PROBE_TORRENTS="" PROBE_USENET="" PROBE_PHOTOS=""
+  local PROBE_MOVIES_FOUND=0 PROBE_TV_FOUND=0 PROBE_MUSIC_FOUND=0 PROBE_TORRENTS_FOUND=0 PROBE_USENET_FOUND=0 PROBE_PHOTOS_FOUND=0
+  eval "$(nebula_py smb-layout "$NAS_HOST" "$media" "$auth")"
+  [[ -n $auth && $auth != - ]] && rm -f "$auth"
+  tprintf '\n  Folders in //%s/%s: %s\n' "$NAS_HOST" "$media" "${PROBE_DIRS:-(empty)}"
+  tprintf '  Press Enter to accept each one, or type a different folder (it is created if missing):\n'
+  local label var found
+  for label in Movies:LIB_MOVIES:MOVIES TV:LIB_TV:TV Music:LIB_MUSIC:MUSIC \
+               "Torrent downloads:DL_TORRENTS:TORRENTS" "Usenet downloads:DL_USENET:USENET"; do
+    var="${label#*:}"; var="${var%%:*}"
+    local pv="PROBE_${label##*:}" pf="PROBE_${label##*:}_FOUND"
+    found="(will be created)"; [[ ${!pf} == 1 ]] && found="(found)"
+    printf -v "$var" '%s' "${!pv}"
+    ask "$var" "  ${label%%:*} $found"
+  done
+  NAS_PHOTOS_GUESS=""
+  if [[ $PROBE_PHOTOS_FOUND == 1 ]]; then
+    NAS_PHOTOS_GUESS="$MEDIA_ROOT/$PROBE_PHOTOS"
+  else
+    for sh in "${picked[@]}"; do
+      case ${sh,,} in photo*|picture*|immich) NAS_PHOTOS_GUESS="$(_mp_for_share "$sh")" ;; esac
+    done
+  fi
+  ok "NAS: ${NAS_SHARES// /, }  (media in $MEDIA_ROOT)"
 }
 
 run_wizard() {
@@ -80,19 +232,7 @@ run_wizard() {
   SUDO_USERS="${others[*]}"
   ask SSH_GITHUB_KEYS "Import SSH keys from GitHub user (blank = skip)"
 
-  printf '\n%s-- NAS --%s\n' "$C_BOLD" "$C_RESET" >/dev/tty
-  ask NAS_HOST "NAS address (blank = no NAS)"
-  if [[ -n $NAS_HOST ]]; then
-    ask NAS_SHARES "Shares as share=mountpoint, space separated"
-    ask SMB_USERNAME "SMB username"
-    ask_secret SMB_PASSWORD "SMB password"
-    ask SMB_VERSION "SMB version"
-  else
-    NAS_SHARES=""
-  fi
-  local first_mp="${NAS_SHARES%% *}"; first_mp="${first_mp#*=}"
-  [[ -n $first_mp && $MEDIA_ROOT == /mnt/nas/media && " $NAS_SHARES " != *"=/mnt/nas/media "* ]] && MEDIA_ROOT="$first_mp"
-  ask MEDIA_ROOT "Folder holding media + downloads (mounted as /data in apps)"
+  wizard_nas
 
   printf '\n%s-- Apps --%s\n' "$C_BOLD" "$C_RESET" >/dev/tty
   local a sel=() v
@@ -112,6 +252,7 @@ run_wizard() {
   fi
 
   if app_enabled immich; then
+    [[ -n ${NAS_PHOTOS_GUESS:-} ]] && PHOTOS_ROOT="$NAS_PHOTOS_GUESS"
     [[ $PHOTOS_ROOT == /mnt/nas/media/photos && $MEDIA_ROOT != /mnt/nas/media ]] && PHOTOS_ROOT="$MEDIA_ROOT/photos"
     ask PHOTOS_ROOT "Immich photo library folder"
   fi

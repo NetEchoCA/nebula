@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Stand-in for smbclient used by tests/test_wizard_nas.sh. Mimics real output formats.
+args="$*"
+auth=""; for ((i=1;i<=$#;i++)); do [[ ${!i} == -A ]] && { j=$((i+1)); auth="${!j}"; }; done
+if [[ -n $auth ]] && ! grep -q 'password = right' "$auth"; then
+  echo "session setup failed: NT_STATUS_LOGON_FAILURE" >&2; exit 1
+fi
+if [[ $args == *"-L //"* ]]; then
+  printf 'Disk|media|Media share\nDisk|photos|\nDisk|backup$|hidden\nIPC|IPC$|IPC Service (Samba)\nPrinter|hp|printer\n'
+  printf 'Server|NAS|NAS server\nWorkgroup|WORKGROUP|NAS\n'
+  exit 0
+fi
+ls_line() { printf '  %-36s%4s %8s  Mon Jan  1 12:00:00 2024\n' "$1" "$2" 0; }
+if [[ $args == *'cd "Library"; ls'* ]]; then
+  ls_line . D; ls_line .. D; ls_line "Movies" D; ls_line "TV Shows" D
+elif [[ $args == *"-c ls"* ]]; then
+  ls_line . D; ls_line .. D; ls_line "Library" D; ls_line "Downloads" D; ls_line "#recycle" DH
+  ls_line "@eaDir" D; ls_line "notes.txt" N
+else
+  exit 1
+fi
+printf '\n\t\t7811058504 blocks of size 1024. 1234 blocks available\n'

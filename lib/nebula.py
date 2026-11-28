@@ -1709,6 +1709,132 @@ def cmd_summary() -> None:
         print("  Next: add your indexers in Prowlarr – they sync to Sonarr/Radarr/Lidarr automatically.")
 
 
+# --------------------------------------------------------------------------- NAS probe (wizard)
+SMB_ERRORS = [
+    ("NT_STATUS_LOGON_FAILURE", "The NAS rejected that username/password."),
+    ("NT_STATUS_ACCOUNT_DISABLED", "That NAS account is disabled."),
+    ("NT_STATUS_ACCOUNT_LOCKED_OUT", "That NAS account is locked out."),
+    ("NT_STATUS_ACCESS_DENIED", "The NAS refused access for that account."),
+    ("NT_STATUS_BAD_NETWORK_NAME", "That share doesn't exist on the NAS."),
+    ("NT_STATUS_HOST_UNREACHABLE", "Couldn't reach the NAS at {host} (wrong address, or it's off)."),
+    ("NT_STATUS_IO_TIMEOUT", "Couldn't reach the NAS at {host} (no answer)."),
+    ("NT_STATUS_CONNECTION_REFUSED", "{host} answered but has no file sharing (SMB) turned on."),
+    ("NT_STATUS_RESOURCE_NAME_NOT_FOUND", "Couldn't find a NAS called {host}."),
+]
+NAS_CONTAINERS = {"media", "video", "videos", "library", "libraries", "data", "plex", "multimedia",
+                  "share", "shared", "public", "content"}
+NAS_SYNONYMS = {
+    "movies": ["movies", "movie", "films", "film"],
+    "tv": ["tv", "tvshows", "tvshow", "shows", "series", "television"],
+    "music": ["music", "audio", "songs"],
+    "torrents": ["torrents", "torrent"],
+    "usenet": ["usenet", "nzb", "nzbs", "sabnzbd"],
+    "photos": ["photos", "photo", "pictures", "immich", "images"],
+}
+NAS_DOWNLOADS = ["downloads", "download", "dl"]
+
+
+def smb_args(auth: str) -> list[str]:
+    return ["-N"] if auth in ("", "-") else ["-A", auth]
+
+
+def smb_run(args: list[str], timeout: int = 25) -> tuple[int, str, str]:
+    try:
+        r = subprocess.run(["smbclient", *args], capture_output=True, text=True, timeout=timeout)
+        return r.returncode, r.stdout, r.stderr
+    except FileNotFoundError:
+        return 127, "", "smbclient is not installed"
+    except subprocess.TimeoutExpired:
+        return 124, "", "NT_STATUS_IO_TIMEOUT"
+
+
+def smb_error(text: str, host: str) -> str:
+    for code, msg in SMB_ERRORS:
+        if code in text:
+            return msg.format(host=host)
+    line = next((ln for ln in text.splitlines() if ln.strip()), "unknown error")
+    return f"The NAS said: {line.strip()[:160]}"
+
+
+def parse_smb_shares(text: str) -> list[str]:
+    """`smbclient -L //host -g` -> disk share names (hidden $ shares left out)."""
+    out = []
+    for line in text.splitlines():
+        parts = line.split("|")
+        if len(parts) >= 2 and parts[0] == "Disk" and parts[1] and not parts[1].endswith("$"):
+            out.append(parts[1])
+    return out
+
+
+_LS_LINE = re.compile(r"^  (?P<name>.+?)\s+(?P<attr>[A-Z]*)\s+\d+\s+\w{3} \w{3}\s+\d{1,2} \d\d:\d\d:\d\d \d{4}$")
+
+
+def parse_smb_dirs(text: str) -> list[str]:
+    """`smbclient ... -c ls` -> folder names, without dot/system folders (#recycle, @eaDir...)."""
+    out = []
+    for line in text.splitlines():
+        m = _LS_LINE.match(line)
+        if not m or "D" not in m.group("attr"):
+            continue
+        name = m.group("name")
+        if name in (".", "..") or name[0] in ".#@$":
+            continue
+        out.append(name)
+    return out
+
+
+def guess_nas_layout(top: list[str], sub: dict[str, list[str]]) -> dict[str, tuple[str, bool]]:
+    """{category: (relative path, found)} for the media share. Top-level names win over
+    names one level down (e.g. Media/Movies)."""
+    candidates = [(d, d) for d in top] + [(f"{p}/{c}", c) for p in top for c in sub.get(p, [])]
+    result: dict[str, tuple[str, bool]] = {}
+    for cat, names in NAS_SYNONYMS.items():
+        hit = next((path for path, name in candidates if _norm(name) in names), None)
+        if hit:
+            result[cat] = (hit, True)
+    dl = next((path for path, name in candidates if _norm(name) in NAS_DOWNLOADS), None)
+    defaults = {"movies": "media/movies", "tv": "media/tv", "music": "media/music",
+                "torrents": f"{dl}/torrents" if dl else "torrents",
+                "usenet": f"{dl}/usenet" if dl else "usenet", "photos": "photos"}
+    for cat, d in defaults.items():
+        result.setdefault(cat, (d, False))
+    return result
+
+
+def _sh(**kv) -> str:
+    return "".join(f"{k}={shlex.quote(str(v))}\n" for k, v in kv.items())
+
+
+def cmd_smb_shares(host: str, auth: str) -> None:
+    """For the wizard: prints PROBE_OK / PROBE_ERROR / PROBE_SHARES (newline separated) as shell."""
+    rc, out, err = smb_run(["-L", f"//{host}", "-g", *smb_args(auth)])
+    shares = parse_smb_shares(out)
+    if rc == 0 and shares:
+        print(_sh(PROBE_OK=1, PROBE_ERROR="", PROBE_SHARES="\n".join(shares)), end="")
+    elif rc == 0:
+        print(_sh(PROBE_OK=0, PROBE_ERROR="Logged in, but that account can't see any shares.", PROBE_SHARES=""), end="")
+    else:
+        print(_sh(PROBE_OK=0, PROBE_ERROR=smb_error(err + out, host), PROBE_SHARES=""), end="")
+
+
+def smb_list(host: str, share: str, auth: str, folder: str = "") -> list[str]:
+    cmd = f'cd "{folder}"; ls' if folder else "ls"
+    rc, out, _ = smb_run([f"//{host}/{share}", *smb_args(auth), "-c", cmd])
+    return parse_smb_dirs(out) if rc == 0 else []
+
+
+def cmd_smb_layout(host: str, share: str, auth: str) -> None:
+    """For the wizard: prints PROBE_DIRS plus PROBE_<CAT> / PROBE_<CAT>_FOUND for each category."""
+    top = smb_list(host, share, auth)
+    sub = {d: smb_list(host, share, auth, d) for d in top if _norm(d) in NAS_CONTAINERS and '"' not in d}
+    layout = guess_nas_layout(top, sub)
+    kv = {"PROBE_DIRS": ", ".join(top)}
+    for cat, (path, found) in layout.items():
+        kv[f"PROBE_{cat.upper()}"] = path
+        kv[f"PROBE_{cat.upper()}_FOUND"] = int(found)
+    print(_sh(**kv), end="")
+
+
 # --------------------------------------------------------------------------- main
 def main(argv: list[str]) -> int:
     if not argv:
@@ -1731,6 +1857,10 @@ def main(argv: list[str]) -> int:
         cmd_summary()
     elif cmd == "plex-login":
         rc = cmd_plex_login()
+    elif cmd == "smb-shares":
+        cmd_smb_shares(rest[0], rest[1] if len(rest) > 1 else "-")
+    elif cmd == "smb-layout":
+        cmd_smb_layout(rest[0], rest[1], rest[2] if len(rest) > 2 else "-")
     elif cmd == "gpu":
         g = gpu_info()
         print(json.dumps(dict(g, label=gpu_label(g))))

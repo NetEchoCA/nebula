@@ -554,6 +554,49 @@ class TautulliTests(EngineTest):
         self.assertEqual((w["type"], w["url"], w["key"]), ("tautulli", "http://tautulli:8181", n.S.get("TAUTULLI_API_KEY")))
 
 
+class NasProbeTests(EngineTest):
+    def test_parse_shares_and_dirs(self):
+        n = load_engine(self.tmp)
+        shares = n.parse_smb_shares("Disk|media|Media\nDisk|Plex Media|\nDisk|backup$|\nIPC|IPC$|x\n"
+                                    "Printer|hp|\nServer|NAS|\nWorkgroup|WG|NAS\n")
+        self.assertEqual(shares, ["media", "Plex Media"])
+        ls = ("  .                                   D        0  Mon Jan  1 12:00:00 2024\n"
+              "  ..                                  D        0  Mon Jan  1 12:00:00 2024\n"
+              "  TV Shows                            D        0  Sun Mar  3 09:05:01 2024\n"
+              "  Movies                             DA        0  Mon Jan  1 12:00:00 2024\n"
+              "  #recycle                           DH        0  Mon Jan  1 12:00:00 2024\n"
+              "  @eaDir                              D        0  Mon Jan  1 12:00:00 2024\n"
+              "  readme.txt                          A     1234  Mon Jan  1 12:00:00 2024\n"
+              "\n\t\t7811058504 blocks of size 1024. 1234 blocks available\n")
+        self.assertEqual(n.parse_smb_dirs(ls), ["TV Shows", "Movies"])
+
+    def test_guess_layout(self):
+        n = load_engine(self.tmp)
+        g = n.guess_nas_layout(["Films", "TV", "torrents", "Usenet", "Pictures"], {})
+        self.assertEqual(g["movies"], ("Films", True))
+        self.assertEqual(g["tv"], ("TV", True))
+        self.assertEqual(g["music"], ("media/music", False))
+        self.assertEqual(g["torrents"], ("torrents", True))
+        self.assertEqual(g["usenet"], ("Usenet", True))
+        self.assertEqual(g["photos"], ("Pictures", True))
+        g = n.guess_nas_layout(["Media", "downloads"], {"Media": ["Movies", "Series", "Music"]})
+        self.assertEqual((g["movies"][0], g["tv"][0], g["music"][0]), ("Media/Movies", "Media/Series", "Media/Music"))
+        self.assertEqual((g["torrents"], g["usenet"]), (("downloads/torrents", False), ("downloads/usenet", False)))
+
+    def test_errors_explained(self):
+        n = load_engine(self.tmp)
+        self.assertIn("rejected", n.smb_error("session setup failed: NT_STATUS_LOGON_FAILURE", "nas"))
+        self.assertIn("reach the NAS at 10.0.0.9",
+                      n.smb_error("do_connect: Connection to 10.0.0.9 failed (Error NT_STATUS_HOST_UNREACHABLE)", "10.0.0.9"))
+
+    def test_shell_output_is_safely_quoted(self):
+        n = load_engine(self.tmp)
+        import subprocess
+        out = n._sh(PROBE_DIRS="Movies, it's $(rm -rf x); `y`", PROBE_OK=1)
+        r = subprocess.run(["bash", "-c", out + 'printf "%s|%s" "$PROBE_DIRS" "$PROBE_OK"'], capture_output=True, text=True)
+        self.assertEqual(r.stdout, "Movies, it's $(rm -rf x); `y`|1")
+
+
 class DnsTargetTests(EngineTest):
     def test_rules(self):
         cases = [

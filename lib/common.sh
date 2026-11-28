@@ -67,6 +67,12 @@ ask_yn() {
   esac
 }
 
+# printf to the terminal (prompts, menus), or stderr when there is none
+# shellcheck disable=SC2059  # callers pass the format string
+tprintf() {
+  if have_tty; then printf "$@" >/dev/tty; else printf "$@" >&2; fi
+}
+
 is_yes() { [[ ${1,,} =~ ^(1|y|yes|true|on)$ ]]; }
 
 # ---- config ----------------------------------------------------------------
