@@ -30,6 +30,7 @@ STATE=$NEBULA_STATE
 STAGING=$STATE/backup-staging
 NOTIFY=${NEBULA_NOTIFY:-/usr/local/sbin/nebula-notify}
 SSH_KEY=/root/.ssh/nebula-backup
+SECONDARY_SHOWN="$(mask_url "${BACKUP_SECONDARY:-}")"   # never print the offsite login
 NO_STOP=" homepage code-server vscode "   # safe to back up while running
 ADOPTED_LAYOUT=0                          # adopted server: each app's data lives in its own folder
 [[ ${ADOPTED:-no} =~ ^(1|y|yes|true|on)$ ]] && ADOPTED_LAYOUT=1
@@ -209,10 +210,10 @@ cmd_run() {
        && restic -r "$BACKUP_SECONDARY" "${so[@]}" copy --host "$NAME" --quiet \
        && RESTIC_REPOSITORY="$BACKUP_SECONDARY" restic "${so[@]}" forget --host "$NAME" --group-by host,tags --prune --quiet \
             --keep-daily "${BACKUP_KEEP_DAILY:-7}" --keep-weekly "${BACKUP_KEEP_WEEKLY:-4}" --keep-monthly "${BACKUP_KEEP_MONTHLY:-3}"; then
-      log "Second copy updated (${BACKUP_SECONDARY%%:/*})"
-      ok_alert backup-secondary "Second backup copy working again" "Copied to ${BACKUP_SECONDARY#sftp:}."
+      log "Second copy updated ($SECONDARY_SHOWN)"
+      ok_alert backup-secondary "Second backup copy working again" "Copied to $SECONDARY_SHOWN."
     else
-      fail_alert backup-secondary "Second backup copy failed" "Couldn't copy to ${BACKUP_SECONDARY#sftp:} (server off, Tailscale down, or the key not set up: sudo nebula backup key). The NAS copy is fine."
+      fail_alert backup-secondary "Second backup copy failed" "Couldn't copy to $SECONDARY_SHOWN (server off, Tailscale down, wrong login or – for SFTP – the key not set up: sudo nebula backup key). The NAS copy is fine."
     fi
     unset RESTIC_FROM_REPOSITORY RESTIC_FROM_PASSWORD
   fi
@@ -261,11 +262,15 @@ cmd_status() {
   else
     printf '  (NAS share %s not mounted)\n' "$SHARE"
   fi
-  [[ -n ${BACKUP_SECONDARY:-} ]] && printf '  second copy: %s\n' "$BACKUP_SECONDARY"
+  [[ -n ${BACKUP_SECONDARY:-} ]] && printf '  second copy: %s\n' "$SECONDARY_SHOWN"
   printf '  next run:  %s\n' "$(systemctl list-timers nebula-backup.timer --no-legend 2>/dev/null | awk '{print $1, $2, $3}')"
 }
 
 cmd_key() {
+  if [[ -n ${BACKUP_SECONDARY:-} && ${BACKUP_SECONDARY} != sftp:* ]]; then
+    echo "The second copy goes to $SECONDARY_SHOWN, which uses its own login – no SSH key needed."
+    return 0
+  fi
   if [[ ! -f $SSH_KEY ]]; then
     install -d -m 700 /root/.ssh
     ssh-keygen -q -t ed25519 -N "" -C "nebula-backup@$NAME" -f "$SSH_KEY"

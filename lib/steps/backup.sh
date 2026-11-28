@@ -32,10 +32,12 @@ UNIT
   systemctl enable --now nebula-backup.timer >/dev/null 2>&1
   ok "Nightly backup at $at to the NAS (keep ${BACKUP_KEEP_DAILY:-7} daily, ${BACKUP_KEEP_WEEKLY:-4} weekly, ${BACKUP_KEEP_MONTHLY:-3} monthly; cap ${BACKUP_MAX_SIZE:-20G})"
 
-  if [[ -n ${BACKUP_SECONDARY:-} ]]; then
-    local out; out="$(/usr/local/sbin/nebula-backup key)"
-    printf '%s\n' "$out"
+  if [[ ${BACKUP_SECONDARY:-} == sftp:* ]]; then
+    # SFTP target: it has to accept this server's key once
+    /usr/local/sbin/nebula-backup key
     warn "Second backup copy: run the receive-backups command shown above on ${BACKUP_SECONDARY#sftp:} once"
+  elif [[ -n ${BACKUP_SECONDARY:-} ]]; then
+    ok "Offsite copy after each nightly backup: $(mask_url "$BACKUP_SECONDARY")"
   fi
   systemctl start --no-block nebula-backup.service
   info "First backup started in the background – check it with: sudo nebula backup status"

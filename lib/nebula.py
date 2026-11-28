@@ -2278,7 +2278,8 @@ def cmd_doctor() -> int:
             pass
         if env("BACKUP_SECONDARY"):
             failing = (Path(env("NEBULA_STATE", "/var/lib/nebula")) / "alerts" / "backup-secondary").exists()
-            (d.bad if failing else d.ok)(f"Second copy to {env('BACKUP_SECONDARY')[5:]}" + (": failing – sudo nebula backup key" if failing else ""))
+            shown = re.sub(r"(://)[^@/]+@", r"\1***@", env("BACKUP_SECONDARY"))   # never print the login
+            (d.bad if failing else d.ok)(f"Second copy to {shown}" + (": failing – sudo nebula backup status" if failing else ""))
     else:
         d.warn("Backups are off (BACKUP=no)")
 

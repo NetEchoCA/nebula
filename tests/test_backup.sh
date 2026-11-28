@@ -80,4 +80,26 @@ export NEBULA_BACKUP_NO_MOUNTCHECK=0
 truth "refuses when the share isn't mounted" bash -c '! bash bin/nebula-backup run >/dev/null 2>&1' 
 bash bin/nebula-backup run >/dev/null 2>&1 || true
 check "one alert for the offline share" "$(grep -c 'NAS share offline' "$T/sent")" "1"
+# the offsite login never shows up in output or alerts
+# shellcheck source=../lib/common.sh
+check "mask_url hides the login" "$(source lib/common.sh; mask_url 'rest:http://plexserver:s3cr3t@100.86.28.69:8000/plexserver/')" "rest:http://***@100.86.28.69:8000/plexserver/"
+# a rest-server that refuses the login straight away (restic retries unreachable hosts for minutes)
+RPORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
+python3 -c "
+import http.server
+class H(http.server.BaseHTTPRequestHandler):
+    def _no(self):
+        self.send_response(401); self.send_header('WWW-Authenticate', 'Basic realm=restic'); self.send_header('Content-Length', '0'); self.end_headers()
+    do_GET = do_HEAD = do_POST = do_DELETE = _no
+    def log_message(self, *a): pass
+http.server.HTTPServer(('127.0.0.1', $RPORT), H).serve_forever()" &
+REST_PID=$!
+sed -i "s#^BACKUP_SECONDARY=.*#BACKUP_SECONDARY='rest:http://u:s3cr3t-pw@127.0.0.1:$RPORT/repo/'#" "$T/etc/nebula.conf"
+export NEBULA_BACKUP_NO_MOUNTCHECK=1
+bash bin/nebula-backup run >"$T/rest.log" 2>&1 || true
+bash bin/nebula-backup status >>"$T/rest.log" 2>&1 || true
+truth "offsite password not in output" bash -c "! grep -q s3cr3t-pw '$T/rest.log'"
+truth "offsite password not in alerts" bash -c "! grep -q s3cr3t-pw '$T/sent'"
+truth "the refused offsite copy was reported" grep -q "Second backup copy failed" "$T/sent"
+kill "$REST_PID" 2>/dev/null
 exit $fail

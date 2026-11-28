@@ -128,6 +128,9 @@ nas_shares() {
   done
 }
 
+# A URL with its login hidden: rest:http://user:pass@host/ -> rest:http://***@host/
+mask_url() { sed -E 's#(://)[^@/]+@#\1***@#' <<<"$1"; }
+
 # apt-get update that survives one broken third-party source (e.g. a dead vendor repo):
 # warn, name the source, carry on – Debian's own lists still update.
 apt_update() {
