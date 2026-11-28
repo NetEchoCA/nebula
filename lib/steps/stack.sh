@@ -47,6 +47,18 @@ step_stack() {
   nebula_py secrets
   load_config
   _gpu_setup
+  local restoring=0
+  if [[ -f $NEBULA_STATE/restore-pending ]]; then
+    restoring=1
+    # shellcheck disable=SC1091
+    source "$NEBULA_STATE/restore-pending"
+    info "Restoring ${RESTORE_FROM:-this server}'s apps from its backup (${RESTORE_SNAPSHOT_TIME:-latest})..."
+    if /usr/local/sbin/nebula-backup restore "${RESTORE_FROM:-}"; then
+      ok "App data restored"
+    else
+      die "Restoring from the backup failed – fix the problem above, then run: nebula deploy"
+    fi
+  fi
   nebula_py render
   nebula_py preseed
 
@@ -70,6 +82,9 @@ step_stack() {
 
   info "Starting apps..."
   nebula_network
+  if ((restoring)) && app_enabled immich && [[ -s $NEBULA_STATE/backup-staging/immich-db.sql ]]; then
+    _restore_immich_db
+  fi
   nebula_compose up -d --remove-orphans
   ((recreate_plex)) && nebula_compose_app plex up -d --force-recreate
   ok "Containers started"
@@ -77,4 +92,27 @@ step_stack() {
   info "Connecting apps to each other (API keys, download clients, libraries)..."
   nebula_py wire
   ok "Apps configured"
+  if ((restoring)); then
+    rm -f "$NEBULA_STATE/restore-pending" "$NEBULA_STATE/backup-staging/immich-db.sql"
+    ok "Restore of ${RESTORE_FROM:-this server} complete"
+    /usr/local/sbin/nebula-notify -t white_check_mark "Restore complete" "Restored ${RESTORE_FROM:-this server} from its backup of ${RESTORE_SNAPSHOT_TIME:-latest}." || true
+  fi
+}
+
+# Load the Immich database dump into a fresh Postgres before Immich starts
+# (the way Immich's own restore docs do it).
+_restore_immich_db() {
+  local dump=$NEBULA_STATE/backup-staging/immich-db.sql i
+  info "Restoring the Immich database..."
+  nebula_compose_app immich up -d immich-database
+  for i in $(seq 1 60); do
+    docker exec immich_postgres pg_isready -U postgres >/dev/null 2>&1 && break
+    sleep 2
+  done
+  if sed "s/SELECT pg_catalog.set_config('search_path', '', false);/SELECT pg_catalog.set_config('search_path', 'public, pg_catalog', true);/g" "$dump" \
+       | docker exec -i immich_postgres psql --quiet --dbname=postgres --username=postgres >/dev/null 2>"$NEBULA_STATE/immich-restore.err"; then
+    ok "Immich database restored"
+  else
+    warn "Immich database restore reported errors – see $NEBULA_STATE/immich-restore.err"
+  fi
 }

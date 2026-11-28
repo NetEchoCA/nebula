@@ -65,6 +65,16 @@ mkdir -p "$T/restore"
 restic restore latest --tag app:sonarr --target "$T/restore" >/dev/null
 check "restore brings the data back" "$(cat "$T/restore$T/appdata/sonarr/sonarr.db")" "db"
 
+# restore onto a "new server": app data and app folders deleted, then put back in place
+rm -rf -- "$T/appdata/sonarr" "$T/home/docker/sonarr" "$P/Preferences.xml"
+unset RESTIC_REPOSITORY RESTIC_PASSWORD
+bash bin/nebula-backup restore nebula-test >"$T/restore.log" 2>&1 || { cat "$T/restore.log"; echo "FAIL restore"; fail=1; }
+check "restore: sonarr database back" "$(cat "$T/appdata/sonarr/sonarr.db" 2>/dev/null)" "db"
+check "restore: plex settings back" "$(cat "$P/Preferences.xml" 2>/dev/null)" "prefs"
+check "restore: app folder back" "$(cat "$T/home/docker/sonarr/compose.yml" 2>/dev/null)" "services: {}"
+truth "restore: excluded logs not invented" test ! -e "$T/appdata/sonarr/logs/sonarr.txt"
+export RESTIC_REPOSITORY="$T/nas/backups/nebula/nebula-test" RESTIC_PASSWORD='Admin Pass 1!'
+
 # offline share: nothing written, one alert
 export NEBULA_BACKUP_NO_MOUNTCHECK=0
 truth "refuses when the share isn't mounted" bash -c '! bash bin/nebula-backup run >/dev/null 2>&1' 

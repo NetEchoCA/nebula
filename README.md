@@ -149,6 +149,21 @@ need to be a nebula server.
 
 Commands: `sudo nebula backup status | run | snapshots | check | key | password`.
 
+### Restoring a server
+
+On a fresh Debian install, run the one-liner and answer **yes** to "Restore a server from its nebula backup
+on the NAS?". The wizard then:
+
+1. asks for the NAS address and login, lists its shares, and finds the servers backed up there;
+2. asks for the backup password and restores that server's settings. These include every answer it gave
+   the wizard, so nothing is asked again;
+3. asks only what may differ: the NAS login and address are taken from what you just entered, and it asks
+   whether to keep the old server's fixed IP (only if the old server is switched off).
+
+The normal install follows. Before any app starts, it puts each app's data and the app folders back,
+reloads the Immich database from its dump, then starts and re-wires everything. Plex comes back as the
+same, already-claimed server.
+
 ## UPS
 
 The wizard asks how the UPS is connected:

@@ -8,6 +8,8 @@
 #   nebula-backup check          verify the backup data (reads a sample)
 #   nebula-backup key            show the SSH key + the command to run on the second server
 #   nebula-backup password       change the backup password (both copies)
+#   nebula-backup restore [NAME] put a server's app folders + app data back in place
+#                                (used by the installer when you restore; NAME = old server)
 #
 # What is backed up: /etc/nebula (config + secrets), the app folders (DOCKER_ROOT),
 # each app's appdata (the app is stopped for a few seconds so its database is
@@ -277,8 +279,40 @@ cmd_password() {
   echo "Backup password changed. Remember it: a restore on a new server asks for it."
 }
 
+# Restore the app folders (DOCKER_ROOT, incl. your own apps), the Immich dump and every
+# app's data from the latest snapshots of NAME. Apps must not be running.
+cmd_restore() {
+  local from=${1:-$NAME} app tag d ids
+  share_ok || { log "NAS share $SHARE isn't mounted – can't restore"; return 1; }
+  [[ -f $REPO/config || $from != "$NAME" ]] || { log "No backup at $REPO"; return 1; }
+  export RESTIC_REPOSITORY="$SHARE/${BACKUP_PATH:-backups/nebula}/$from"
+  log "Restoring from $RESTIC_REPOSITORY"
+  if restic restore latest --host "$from" --tag system --target / \
+       --include "$STACK_DIR" --include "$STAGING" --quiet; then
+    log "App folders restored"
+  else
+    log "Restoring the app folders failed"; return 1
+  fi
+  ids="$(restic snapshots --host "$from" --json 2>/dev/null | python3 -c '
+import json, sys
+print("\n".join(sorted({t[4:] for s in json.load(sys.stdin) for t in s.get("tags", []) if t.startswith("app:")})))')"
+  while IFS= read -r app; do
+    [[ -n $app ]] || continue
+    if restic restore latest --host "$from" --tag "app:$app" --target / --quiet; then
+      while IFS= read -r d; do
+        if [[ -d $d ]]; then chown -R "$PUID:$PGID" "$d"; fi
+      done < <(app_dirs "$app")
+      log "$app data restored"
+    else
+      log "Restoring $app failed"
+    fi
+  done <<<"$ids"
+  return 0
+}
+
 case ${1:-} in
   run) cmd_run ;;
+  restore) shift; cmd_restore "$@" ;;
   status) cmd_status ;;
   snapshots) restic snapshots --host "$NAME" ;;
   check) restic check --read-data-subset=5% ;;
