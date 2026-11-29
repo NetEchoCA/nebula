@@ -30,4 +30,8 @@ touch "$T/state/alerts/backup-secondary"
 check "failing offsite copy shown" "$(run | grep -c 'offsite copy ✗ failing')" "1"
 touch "$T/state/alerts/backup-failed"
 check "failed backup shown" "$(run | grep -c 'last backup FAILED')" "1"
+rm -f "$T/state/alerts/"*
+NEBULA_MOTD_FILE="$T/motd" NO_COLOR=1 NEBULA_CONF="$T/nebula.conf" NEBULA_STATE="$T/state" bash bin/nebula-motd --render
+check "--render writes the panel to a file, printing nothing" "$(grep -c '^  System ' "$T/motd")" "1"
+check "...not readable by other users" "$(stat -c %a "$T/motd" | cut -c3)" "0"
 exit $fail

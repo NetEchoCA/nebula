@@ -1,22 +1,38 @@
 #!/usr/bin/env bash
 # Step: base system – packages, hostname, timezone, automatic security updates.
 
-# The status panel at SSH login (bin/nebula-motd). Debian's own uname line is switched off
-# (the panel shows it) and its standard licence notice in /etc/motd is cleared (a copy is
-# kept). MOTD=no leaves the login message alone.
+# The status panel at SSH login (bin/nebula-motd), for members of the dockeradmin group and
+# root: built as root at each login (it reads nebula's private settings) into a file only that
+# group can read, then shown by a login script. Debian's own uname line is switched off (the
+# panel shows it) and its standard licence notice in /etc/motd is cleared (a copy is kept).
+# MOTD=no leaves the login message alone.
 _login_panel() {
   local d=/etc/update-motd.d
   if ! is_yes "${MOTD:-yes}"; then
-    rm -f "$d/60-nebula"; return 0
+    rm -f "$d/60-nebula" /etc/profile.d/nebula-motd.sh /run/nebula-motd; return 0
   fi
   [[ -d $d ]] || return 0
-  ln -sf "$NEBULA_SRC/bin/nebula-motd" "$d/60-nebula"
+  rm -f "$d/60-nebula"
+  printf '#!/bin/sh\n# nebula: build the login panel (shown to dockeradmin members by /etc/profile.d/nebula-motd.sh)\nexec %s --render\n' \
+    "$NEBULA_SRC/bin/nebula-motd" >"$d/60-nebula"
+  chmod 755 "$d/60-nebula"
+  cat >/etc/profile.d/nebula-motd.sh <<'EOF'
+# nebula: the status panel at login – for members of the dockeradmin group (and root), once a session
+case $- in *i*) ;; *) return 0 2>/dev/null || exit 0 ;; esac
+if [ -z "${NEBULA_MOTD_SHOWN:-}" ] && [ -r /run/nebula-motd ]; then
+  if [ "$(id -u)" = 0 ] || id -nG 2>/dev/null | tr ' ' '\n' | grep -qx dockeradmin; then
+    cat /run/nebula-motd
+  fi
+  NEBULA_MOTD_SHOWN=1; export NEBULA_MOTD_SHOWN
+fi
+EOF
+  chmod 644 /etc/profile.d/nebula-motd.sh
   [[ -x $d/10-uname ]] && chmod -x "$d/10-uname"
   if [[ -f /etc/motd ]] && grep -q "The programs included with the Debian GNU/Linux system" /etc/motd; then
     [[ -e /etc/motd.before-nebula ]] || cp -a /etc/motd /etc/motd.before-nebula
     : >/etc/motd
   fi
-  ok "Status panel shown at SSH login (MOTD=no turns it off)"
+  ok "Status panel shown at SSH login to dockeradmin members and root (MOTD=no turns it off)"
 }
 
 step_base() {
