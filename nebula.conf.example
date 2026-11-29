@@ -140,6 +140,8 @@ WEATHER_UNITS="metric"             # or imperial
 CLOCK_24H="no"
 HOMEPAGE_TITLE=""                  # blank = the server's name
 HOMEPAGE_COLOR="slate"
+HOMEPAGE_BACKGROUND="nebula"       # nebula = the built-in nebula picture, none, or /images/<your file>
+                                   # (put it in the homepage/images folder, e.g. from VS Code)
 
 # ---- qBittorrent VPN (gluetun sidecar) --------------------------------------
 QBIT_VPN="no"                      # "yes" = route qBittorrent through gluetun

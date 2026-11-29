@@ -270,6 +270,17 @@ class HomepageTests(EngineTest):
         self.assertEqual(widgets[-1]["resources"]["disk"], ["/", "/mnt/nas/media", "/mnt/nas/archive"])
         self.assertEqual((settings["headerStyle"], settings["fullWidth"]), ("boxedWidgets", True))
         self.assertEqual(oct((d / "services.yaml").stat().st_mode & 0o777), "0o640")
+        self.assertEqual(settings["background"]["image"], "/images/nebula.jpg")
+        self.assertEqual((d / "images" / "nebula.jpg").read_bytes(), (ROOT / "stack" / "homepage" / "nebula.jpg").read_bytes())
+
+    @unittest.skipUnless(yaml, "PyYAML not installed")
+    def test_background_off_or_own(self):
+        for bg, want in (("none", None), ("/images/mine.png", "/images/mine.png")):
+            n = load_engine(self.tmp, HOMEPAGE_BACKGROUND=bg)
+            n.cmd_secrets()
+            n.cmd_homepage(restart=False)
+            st = yaml.safe_load((Path(os.environ["APPDATA"]) / "homepage" / "settings.yaml").read_text())
+            self.assertEqual((st.get("background") or {}).get("image"), want, bg)
 
     @unittest.skipUnless(yaml, "PyYAML not installed")
     def test_weather_widget(self):

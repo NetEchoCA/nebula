@@ -1877,6 +1877,21 @@ def cmd_homepage(restart: bool = True) -> None:
         "quicklaunch": {"searchDescriptions": True, "hideVisitURL": False},
         "layout": {g: {"style": "row", "columns": columns.get(g, 3)} for g in present},
     }
+    # A subtle nebula background (stack/homepage/nebula.jpg, drawn by tools/make-nebula-background.py).
+    # HOMEPAGE_BACKGROUND=none turns it off; or put your own picture in homepage/images/ and
+    # set HOMEPAGE_BACKGROUND=/images/<file>.
+    bg = env("HOMEPAGE_BACKGROUND", "nebula")
+    images = d / "images"
+    images.mkdir(parents=True, exist_ok=True)
+    if bg == "nebula":
+        shipped = SRC / "stack" / "homepage" / "nebula.jpg"
+        if shipped.exists() and (not (images / "nebula.jpg").exists()
+                                 or (images / "nebula.jpg").read_bytes() != shipped.read_bytes()):
+            shutil.copyfile(shipped, images / "nebula.jpg")
+        bg = "/images/nebula.jpg"
+    if bg and bg.lower() != "none":
+        settings["background"] = {"image": bg, "brightness": 90}
+        settings["cardBlur"] = "sm"          # cards stay readable over the picture
     disks = ["/"] + mountpoints()
     widgets: list = [
         {"search": {"provider": "google", "target": "_blank", "focus": False, "showSearchSuggestions": True}},
@@ -1904,8 +1919,8 @@ def cmd_homepage(restart: bool = True) -> None:
         if not (d / extra).exists():
             (d / extra).write_text("")
     if os.geteuid() == 0:            # editable as the admin user (VS Code runs as them)
-        for f in [d, *d.iterdir()]:
-            if f.is_file() or f == d:
+        for f in [d, *d.iterdir(), *images.iterdir()]:
+            if f.is_file() or f in (d, images):
                 os.chown(f, *own)
     if changed:
         ok(f"homepage: dashboard generated ({sum(len(next(iter(g.values()))) for g in services)} services)")
