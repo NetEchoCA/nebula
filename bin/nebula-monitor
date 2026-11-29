@@ -40,7 +40,7 @@ fine() {
 # ---- disk space -------------------------------------------------------------
 warn_pct=${DISK_WARN_PERCENT:-90}
 seen=" "
-for path in / "${APPDATA:-${NEBULA_HOME:-/opt/nebula}/appdata}" /var/lib/docker; do
+for path in / "${DOCKER_ROOT:-/srv/docker}" /var/lib/docker; do
   [[ -e $path ]] || continue
   read -r mnt pct avail < <(df --output=target,pcent,avail -h "$path" | tail -1 | tr -d '%')
   [[ $seen == *" $mnt "* ]] && continue; seen+="$mnt "

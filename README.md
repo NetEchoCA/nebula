@@ -61,7 +61,7 @@ questions again.
 | `tailscale` | optional (`TAILSCALE=yes`): installs Tailscale, joins your tailnet (auth key or a login link) early in the wizard, then walks you through the admin console (key expiry, route approval, ACL lines) and checks each one, and can optionally make the server a **subnet router** so your LAN IPs work from anywhere ([docs/tailscale.md](docs/tailscale.md)). It's off by default, since only one machine per LAN needs it. The route can be approved automatically. It can also be an exit node and enable Tailscale SSH. |
 | `nas` | writes `~<admin>/.smbcredentials`, a managed block in `/etc/fstab`, **locks the mountpoints**, mounts the shares, creates the folder layout, installs the mount guard |
 | `docker` | Docker Engine + compose plugin from Docker's apt repo, log rotation |
-| `stack` | renders one folder per app in `DOCKER_ROOT` (`/home/<admin>/docker/<app>/compose.yml`, the layout dockermgr-web manages), pre-seeds app configs, pulls and starts the containers, wires the apps together, generates Homepage |
+| `stack` | renders one folder per app in `DOCKER_ROOT` (`/srv/docker/<app>/`: `compose.yml`, `.env` and the app's data in `config/`, the layout dockermgr-web manages), pre-seeds app configs, pulls and starts the containers, wires the apps together, generates Homepage |
 | `dockermgr` | installs the latest [dockermgr-web](https://github.com/NetEchoCA/dockermgr-web) without prompts, or upgrades it when its `VERSION` changes. nebula answers its installer for you: your admin account runs it, the apps folder is `DOCKER_ROOT`, the port is 5050, and the page login is the one you give the wizard (default: the app login). |
 
 Run individual steps with `nebula deploy --only nas,stack` or skip some with `--skip dockermgr`.
@@ -265,7 +265,7 @@ watcher report their own events. Each problem is sent **once when it starts and 
 | Alert | When |
 |---|---|
 | NAS share offline / back | the guard can't remount a share |
-| Disk nearly full | `/`, appdata or Docker's disk at `DISK_WARN_PERCENT` (90%) |
+| Disk nearly full | `/`, the apps folder or Docker's disk at `DISK_WARN_PERCENT` (90%) |
 | App crashing / unhealthy | a container keeps restarting (3+ times in 15 min) or fails its health check |
 | No backup | no successful backup for 48 hours |
 | Certificate expiring | under 14 days left (it should renew at 30) |
@@ -281,9 +281,15 @@ Send a test any time with `sudo nebula-notify "Test" "Hello"`, or see the checks
 /etc/nebula/nebula.conf    your config (root only)
 /etc/nebula/secrets.env    generated API keys / passwords (root only)
 /opt/nebula/src            this repo
-/home/<admin>/docker/<app>   one folder per app: compose.yml + .env (dockermgr-web manages these)
-/opt/nebula/appdata/<app>  app configs and databases (local disk)
+/srv/docker/<app>          one folder per app: compose.yml, .env and the app's data
+                           (config/, …) – dockermgr-web and VS Code manage these; owned by
+                           the admin user and the dockeradmin group (every admin login)
 ```
+
+Servers set up with an older layout (apps in `~/docker`, data in `/opt/nebula/appdata`, or an adopted
+server's `/home/<user>/docker`) move with `sudo nebula move-apps`: running apps stop for a minute,
+the folder is moved, paths in the compose files are fixed (copies end in `.before-srv`), and
+dockermgr-web and nebula's config follow. The old path is left as a link to `/srv/docker`.
 
 ## Hosting the one-liner (GitHub Pages + Cloudflare)
 

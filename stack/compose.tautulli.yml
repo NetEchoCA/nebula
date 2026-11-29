@@ -10,7 +10,7 @@ services:
       - PGID=${PGID}
       - TZ=${TZ}
     volumes:
-      - ${APPDATA}/tautulli:/config
+      - ./config:/config
     ports:
       - "8181:8181"
     labels:

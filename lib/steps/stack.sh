@@ -3,7 +3,7 @@
 # wire them together.
 
 _plex_claimed() {
-  grep -qs 'PlexOnlineToken="[^"]' "$APPDATA/plex/Library/Application Support/Plex Media Server/Preferences.xml"
+  grep -qs 'PlexOnlineToken="[^"]' "$STACK_DIR/plex/config/Library/Application Support/Plex Media Server/Preferences.xml"
 }
 
 # Host-side pieces for hardware transcoding (Plex/Jellyfin get the devices in render).
@@ -36,13 +36,25 @@ _gpu_setup() {
   if [[ -n $g ]]; then ok "Hardware transcoding available: $g"; else info "No GPU for hardware transcoding – Plex will transcode in software"; fi
 }
 
+# The apps folder (/srv/docker): owned by the admin user and the "dockeradmin" group, which
+# every admin login is in; new files get the group (setgid), so any admin can edit them.
+apps_folder_setup() {
+  local root=$1 u
+  getent group dockeradmin >/dev/null || groupadd dockeradmin
+  for u in ${ADMIN_USER:-} ${SUDO_USERS:-}; do
+    id "$u" >/dev/null 2>&1 && usermod -aG dockeradmin "$u"
+  done
+  mkdir -p "$root"
+  chown "${PUID}:dockeradmin" "$root"
+  chmod 2775 "$root"
+}
+
 step_stack() {
   step "Apps"
   [[ -n ${APPS:-} ]] || { info "No apps selected"; return 0; }
   command -v docker >/dev/null || die "Docker is not installed (run the docker step first)"
 
-  mkdir -p "$STACK_DIR" "$APPDATA"
-  chown "$PUID:$PGID" "$STACK_DIR" "$APPDATA"
+  apps_folder_setup "$STACK_DIR"
 
   nebula_py secrets
   load_config

@@ -27,8 +27,10 @@ ${C_BOLD}nebula${C_RESET} – home server toolkit
                          docker compose for all apps, or just the named ones
     upgrade              pull new images and recreate changed containers
     compose APP ...      any other docker compose command for one app
-                         (apps live in DOCKER_ROOT, one folder each; dockermgr-web
+                         (apps live in /srv/docker, one folder each; dockermgr-web
                           at http://<server>:5050 does the same from a browser)
+    move-apps            move the apps to /srv/docker/<app> (from ~/docker or an
+                          older layout), fixing paths, dockermgr-web and nebula.conf
 
   ${C_BOLD}NAS${C_RESET}
     mounts               check / repair NAS mounts now (runs the guard)
@@ -101,6 +103,7 @@ case $cmd in
             nebula_compose pull && nebula_compose up -d --remove-orphans
             docker image prune -f >/dev/null ;;
   backup)   need_root backup "$@"; exec /usr/local/sbin/nebula-backup "$@" ;;
+  move-apps) need_root move-apps "$@"; exec "$NEBULA_SRC/bin/nebula-move-apps" "$@" ;;
   compose)  need_root compose "$@"; load_config
             app="$(nebula_app_for "${1:?usage: nebula compose APP ARGS...}")" || die "No app '$1'"
             shift; nebula_compose_app "$app" "$@" ;;

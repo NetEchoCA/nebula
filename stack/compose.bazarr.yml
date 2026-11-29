@@ -9,7 +9,7 @@ services:
       - TZ=${TZ}
       - UMASK=002
     volumes:
-      - ${APPDATA}/bazarr:/config
+      - ./config:/config
       - ${MEDIA_ROOT}:/data
     ports:
       - "6767:6767"

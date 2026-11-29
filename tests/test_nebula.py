@@ -20,6 +20,12 @@ except ImportError:  # pragma: no cover
     yaml = None
 
 
+class AppData:
+    """<apps folder>/<app>/config – where an app's data lives (nebula's app_data())."""
+    def __truediv__(self, app: str) -> Path:
+        return Path(os.environ["STACK_DIR"]) / app / "config"
+
+
 def load_engine(tmp: Path, **overrides):
     """Import nebula.py fresh with a test environment."""
     env = {
@@ -28,7 +34,6 @@ def load_engine(tmp: Path, **overrides):
         "NETWORK_LINKS": "no",            # no probing the real network in tests
         "NEBULA_HOME": str(tmp / "nebula"),
         "STACK_DIR": str(tmp / "home" / "adminuser" / "docker"),
-        "APPDATA": str(tmp / "nebula" / "appdata"),
         "APPS": "homepage npm sonarr radarr lidarr prowlarr bazarr qbittorrent sabnzbd plex jellyfin immich code-server",
         "APP_USERNAME": "admin",
         "APP_PASSWORD": "s3cret-Pass",
@@ -205,7 +210,7 @@ class PreseedTests(EngineTest):
         n = load_engine(self.tmp, **kw)
         n.cmd_secrets()
         n.cmd_preseed()
-        return n, Path(os.environ["APPDATA"])
+        return n, AppData()
 
     def test_arr_config(self):
         n, appdata = self.setup_engine()
@@ -216,7 +221,7 @@ class PreseedTests(EngineTest):
         self.assertEqual(root.findtext("AuthenticationRequired"), "Enabled")
 
     def test_existing_arr_key_wins(self):
-        appdata = self.tmp / "nebula" / "appdata" / "radarr"
+        appdata = self.tmp / "home" / "adminuser" / "docker" / "radarr" / "config"
         appdata.mkdir(parents=True)
         (appdata / "config.xml").write_text("<Config><ApiKey>feedfacefeedfacefeedfacefeedface</ApiKey></Config>")
         n, _ = self.setup_engine()
@@ -249,7 +254,7 @@ class HomepageTests(EngineTest):
         n.cmd_secrets()
         n.S.set("PLEX_TOKEN", "plextoken")
         n.cmd_homepage(restart=False)
-        d = Path(os.environ["APPDATA"]) / "homepage"
+        d = AppData() / "homepage"
         settings = yaml.safe_load((d / "settings.yaml").read_text())
         self.assertEqual(settings["theme"], "dark")
         self.assertEqual(settings["layout"]["Media"]["style"], "row")
@@ -272,7 +277,7 @@ class HomepageTests(EngineTest):
         self.assertEqual((settings["headerStyle"], settings["fullWidth"]), ("boxedWidgets", True))
         self.assertEqual(oct((d / "services.yaml").stat().st_mode & 0o777), "0o640")
         self.assertEqual(settings["background"]["image"], "/images/nebula.jpg")
-        self.assertEqual((d / "images" / "nebula.jpg").read_bytes(), (ROOT / "stack" / "homepage" / "nebula.jpg").read_bytes())
+        self.assertEqual((d.parent / "images" / "nebula.jpg").read_bytes(), (ROOT / "stack" / "homepage" / "nebula.jpg").read_bytes())
 
     @unittest.skipUnless(yaml, "PyYAML not installed")
     def test_background_off_or_own(self):
@@ -280,7 +285,7 @@ class HomepageTests(EngineTest):
             n = load_engine(self.tmp, HOMEPAGE_BACKGROUND=bg)
             n.cmd_secrets()
             n.cmd_homepage(restart=False)
-            st = yaml.safe_load((Path(os.environ["APPDATA"]) / "homepage" / "settings.yaml").read_text())
+            st = yaml.safe_load((AppData() / "homepage" / "settings.yaml").read_text())
             self.assertEqual((st.get("background") or {}).get("image"), want, bg)
 
     @unittest.skipUnless(yaml, "PyYAML not installed")
@@ -288,7 +293,7 @@ class HomepageTests(EngineTest):
         n = load_engine(self.tmp, WEATHER_LABEL="Woodstock", WEATHER_LAT="43.1306", WEATHER_LON="-80.7467")
         n.cmd_secrets()
         n.cmd_homepage(restart=False)
-        widgets = yaml.safe_load((Path(os.environ["APPDATA"]) / "homepage" / "widgets.yaml").read_text())
+        widgets = yaml.safe_load((AppData() / "homepage" / "widgets.yaml").read_text())
         self.assertEqual([next(iter(w)) for w in widgets], ["search", "datetime", "openmeteo", "resources"])
         om = widgets[2]["openmeteo"]
         self.assertEqual((om["label"], om["latitude"], om["longitude"], om["timezone"], om["units"]),
@@ -465,7 +470,7 @@ class NetworkLinksTests(EngineTest):
         n = self.engine(ROUTER_HOST="192.168.10.1", NAS_HOST="192.168.10.3")
         n.cmd_secrets()
         n.cmd_homepage(restart=False)
-        services = yaml.safe_load((Path(os.environ["APPDATA"]) / "homepage" / "services.yaml").read_text())
+        services = yaml.safe_load((AppData() / "homepage" / "services.yaml").read_text())
         self.assertEqual(next(iter(services[-1])), "Network")
 
 
@@ -775,7 +780,7 @@ class TautulliTests(EngineTest):
     def test_config_written_and_existing_keys_kept(self):
         n = load_engine(self.tmp, APPS="plex tautulli")
         n.cmd_secrets()
-        ini = Path(os.environ["APPDATA"]) / "tautulli" / "config.ini"
+        ini = AppData() / "tautulli" / "config.ini"
         ini.parent.mkdir(parents=True)
         ini.write_text("[General]\ncheck_github = 0\n[Monitoring]\nmonitoring_interval = 60\n")
         self.assertTrue(n.tautulli_config("abc123", "server-tok"))
@@ -796,7 +801,7 @@ class TautulliTests(EngineTest):
     def test_hashed_password_left_alone(self):
         n = load_engine(self.tmp, APPS="plex tautulli")
         n.cmd_secrets()
-        ini = Path(os.environ["APPDATA"]) / "tautulli" / "config.ini"
+        ini = AppData() / "tautulli" / "config.ini"
         ini.parent.mkdir(parents=True)
         ini.write_text("[General]\nhttp_username = admin\nhttp_password = $2b$hashed\nhttp_hash_password = 1\n")
         n.tautulli_config("abc", "tok")

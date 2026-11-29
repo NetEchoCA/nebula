@@ -9,7 +9,7 @@ services:
       - TZ=${TZ}
       - UMASK=002
     volumes:
-      - ${APPDATA}/lidarr:/config
+      - ./config:/config
       - ${MEDIA_ROOT}:/data
     ports:
       - "8686:8686"

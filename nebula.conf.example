@@ -26,8 +26,8 @@ STATIC_DNS=""                      # space separated; blank = the gateway
 
 # ---- Users ------------------------------------------------------------------
 # The stack admin account nebula creates – you pick the name during setup. It
-# gets sudo + docker, owns the docker apps (their PUID/PGID), holds the apps in
-# ~/docker and keeps the NAS credentials in ~/.smbcredentials.
+# gets sudo + docker, owns the docker apps (their PUID/PGID) in /srv/docker and
+# keeps the NAS credentials in ~/.smbcredentials.
 ADMIN_USER=""                      # required, e.g. the name you want for this server's admin
 ADMIN_PASSWORD_HASH=""             # optional: output of `openssl passwd -6`; blank = ask (or generate)
 
@@ -112,9 +112,9 @@ DL_TORRENTS="torrents"
 DL_USENET="usenet"
 PHOTOS_ROOT="/mnt/nas/media/photos"   # Immich library (database stays on local disk)
 
-NEBULA_HOME="/opt/nebula"          # nebula's own files + app configs (appdata) live here
-DOCKER_ROOT=""                     # one folder per app (compose.yml + .env), the layout
-                                   # dockermgr-web manages; blank = ~ADMIN_USER/docker
+NEBULA_HOME="/opt/nebula"          # nebula's own files live here
+DOCKER_ROOT=""                     # one folder per app (compose.yml, .env and its data in
+                                   # config/), the layout dockermgr-web manages; blank = /srv/docker
 
 # ---- Apps -------------------------------------------------------------------
 # Available: homepage npm sonarr radarr lidarr prowlarr bazarr qbittorrent

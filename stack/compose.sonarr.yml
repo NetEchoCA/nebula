@@ -9,7 +9,7 @@ services:
       - TZ=${TZ}
       - UMASK=002
     volumes:
-      - ${APPDATA}/sonarr:/config
+      - ./config:/config
       - ${MEDIA_ROOT}:/data
     ports:
       - "8989:8989"

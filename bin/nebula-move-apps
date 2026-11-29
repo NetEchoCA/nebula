@@ -1,0 +1,147 @@
+#!/usr/bin/env bash
+# nebula move-apps – move this server's apps to the standard layout:
+#
+#   /srv/docker/<app>/compose.yml, .env and the app's data (config/, data/, …)
+#
+# Works for adopted servers (apps in e.g. /home/sarah/docker) and older nebula installs
+# (compose files in ~/docker, data in /opt/nebula/appdata). Running apps are stopped, the
+# folder is moved (an instant rename on the same disk), full paths in the compose files are
+# rewritten (copies end in .before-srv), dockermgr-web and nebula's config are updated, and
+# the apps that were running are started again. The old path becomes a link to the new one.
+#
+#   nebula move-apps [--to /srv/docker] [--yes]
+set -euo pipefail
+NEBULA_SRC="${NEBULA_SRC:-/opt/nebula/src}"
+# shellcheck source=../lib/common.sh
+source "$NEBULA_SRC/lib/common.sh"
+TEST=${NEBULA_TEST:-0}                    # tests: no root, no owners/groups
+[[ $EUID -eq 0 || $TEST == 1 ]] || die "Run as root: sudo nebula move-apps"
+load_config
+
+NEW=/srv/docker YES=0
+while (($#)); do
+  case $1 in
+    --to) NEW=${2:?}; shift 2 ;;
+    --yes|-y) YES=1; shift ;;
+    -h|--help) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    *) die "unknown option $1" ;;
+  esac
+done
+NEW=${NEW%/}
+WRAPPER_CONF=${ADOPT_WRAPPER_CONF:-/etc/dockermgr-wrapper.conf}
+
+# Where the apps are now
+OLD=""
+[[ -r $WRAPPER_CONF ]] && OLD="$(sed -nE 's#^DOCKER_ROOT=(/.*)$#\1#p' "$WRAPPER_CONF" | head -1)"
+OLD=${OLD:-$DOCKER_ROOT}
+[[ -n $(ls -A "/home/${ADMIN_USER:-x}/docker" 2>/dev/null) && ! -d $OLD ]] && OLD="/home/$ADMIN_USER/docker"
+OLD=$(readlink -f "$OLD" 2>/dev/null || echo "$OLD")
+LEGACY="${NEBULA_HOME:-/opt/nebula}/appdata"
+is_yes "${ADOPTED:-no}" && LEGACY=""
+[[ -n $LEGACY && -z $(ls -A "$LEGACY" 2>/dev/null) ]] && LEGACY=""
+
+if [[ $OLD == "$NEW" && -z $LEGACY ]]; then ok "The apps are already in $NEW"; exit 0; fi
+[[ -d $OLD ]] || die "Can't find the apps folder ($OLD)"
+if [[ $OLD != "$NEW" && -e $NEW && -n $(ls -A "$NEW" 2>/dev/null) ]]; then
+  die "$NEW already has something in it – move or remove that first"
+fi
+
+compose_of() { local f; for f in compose.yml compose.yaml docker-compose.yml docker-compose.yaml; do [[ -f $1/$f ]] && { echo "$1/$f"; return; }; done; }
+apps=()
+for d in "$OLD"/*/; do d=${d%/}; [[ -n $(compose_of "$d") ]] && apps+=("$(basename "$d")"); done
+
+step "Moving the apps to $NEW"
+info "From: $OLD${LEGACY:+ (data from $LEGACY)}"
+info "Apps: ${apps[*]:-none}"
+info "Running apps stop for a minute or two and start again."
+if ((!YES)); then
+  have_tty || die "No terminal to confirm – re-run with --yes"
+  go=yes; ask_yn go "Go ahead?"
+  [[ $go == yes ]] || { info "Nothing changed."; exit 0; }
+fi
+
+# 1. note what's running, then stop it
+running=()
+dc() { env -i PATH="$PATH" HOME=/root docker compose --project-directory "$1" -f "$(compose_of "$1")" "${@:2}"; }
+for a in "${apps[@]}"; do
+  if [[ -n $(dc "$OLD/$a" ps -q --status running 2>/dev/null) ]]; then running+=("$a"); fi
+done
+info "Stopping: ${running[*]:-nothing running}"
+for a in "${running[@]}"; do dc "$OLD/$a" down >/dev/null 2>&1 || warn "$a: couldn't stop it cleanly"; done
+
+# 2. move the folder (a rename on the same disk)
+mkdir -p "$(dirname "$NEW")"
+if [[ $OLD != "$NEW" ]]; then
+  rmdir "$NEW" 2>/dev/null || true
+  mv "$OLD" "$NEW"
+  ln -s "$NEW" "$OLD"                     # old paths keep working
+  ok "Moved $OLD -> $NEW (the old path now links to it)"
+fi
+
+# 3. older nebula installs: each app's data goes into its folder
+if [[ -n $LEGACY ]]; then
+  for src in "$LEGACY"/*/; do
+    src=${src%/}; a=$(basename "$src")
+    case $a in
+      npm | immich) dst="$NEW/$a" ;;                     # data/ letsencrypt/ ; postgres/ model-cache/
+      gluetun) dst="$NEW/qbittorrent/gluetun" ;;
+      homepage) dst="$NEW/homepage/config" ;;
+      *) dst="$NEW/$a/config" ;;
+    esac
+    mkdir -p "$(dirname "$dst")"
+    if [[ $a == npm || $a == immich ]]; then
+      for x in "$src"/*; do [[ -e $x ]] && mv -n "$x" "$dst/"; done
+    elif [[ ! -e $dst ]]; then
+      mv "$src" "$dst"
+    else
+      warn "$dst already exists – left $src where it is"; continue
+    fi
+    [[ -d $NEW/homepage/config/images ]] && [[ ! -e $NEW/homepage/images ]] && mv "$NEW/homepage/config/images" "$NEW/homepage/images"
+  done
+  rmdir "$LEGACY"/* "$LEGACY" 2>/dev/null || true
+  ok "App data moved into each app's folder"
+fi
+
+# 4. full paths in the compose files and .env files
+n=0
+for a in "${apps[@]}"; do
+  for f in "$(compose_of "$NEW/$a")" "$NEW/$a/.env"; do
+    if [[ ! -f $f ]] || ! grep -q -- "$OLD" "$f"; then continue; fi
+    cp -a "$f" "$f.before-srv"
+    sed -i "s#$OLD#$NEW#g" "$f"
+    n=$((n + 1))
+  done
+done
+((n)) && ok "Updated paths in $n file(s) (copies: *.before-srv)"
+
+# 5. owner: the admin user and the dockeradmin group, new files inherit the group
+if [[ $TEST != 1 ]]; then
+getent group dockeradmin >/dev/null || groupadd dockeradmin
+for u in ${ADMIN_USER:-} ${SUDO_USERS:-} ${SUDO_USER:-}; do id "$u" >/dev/null 2>&1 && usermod -aG dockeradmin "$u"; done
+owner=${ADMIN_USER:-root}
+chown "$owner:dockeradmin" "$NEW"; chmod 2775 "$NEW"
+for a in "${apps[@]}"; do chgrp dockeradmin "$NEW/$a" && chmod g+rwxs "$NEW/$a"; done
+fi
+
+# 6. settings that name the folder
+if [[ -f $WRAPPER_CONF ]] && grep -q "^DOCKER_ROOT=" "$WRAPPER_CONF"; then
+  cp -a "$WRAPPER_CONF" "$WRAPPER_CONF.before-srv"
+  sed -i "s#^DOCKER_ROOT=.*#DOCKER_ROOT=$NEW#" "$WRAPPER_CONF"
+  [[ $TEST == 1 ]] || systemctl try-restart dockermgr-web.service 2>/dev/null || true
+  ok "dockermgr-web now manages $NEW"
+fi
+conf_set DOCKER_ROOT "$NEW"
+ok "nebula.conf: DOCKER_ROOT=$NEW"
+left="$(grep -rlsF -- "$OLD" /etc/systemd/system /etc/cron* /usr/local/sbin /usr/local/bin 2>/dev/null | grep -v '\.before-srv$' || true)"
+[[ -n $left ]] && warn "These still mention $OLD (the link keeps them working): $(tr '\n' ' ' <<<"$left")"
+
+# 7. start what was running. nebula's own apps are re-rendered for the new layout first.
+if ! is_yes "${ADOPTED:-no}" && [[ $TEST != 1 ]]; then
+  info "Re-rendering the apps for the new layout and starting them..."
+  "$NEBULA_SRC/install.sh" --only stack || warn "Re-rendering failed – run: sudo nebula deploy"
+else
+  for a in "${running[@]}"; do
+    if dc "$NEW/$a" up -d >/dev/null 2>&1; then ok "$a started"; else warn "$a didn't start – check: nebula compose $a logs"; fi
+  done
+fi
+ok "Done – the apps live in $NEW"

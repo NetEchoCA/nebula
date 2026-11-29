@@ -12,7 +12,7 @@ services:
       - VERSION=docker
       - PLEX_CLAIM=${PLEX_CLAIM:-}
     volumes:
-      - ${APPDATA}/plex:/config
+      - ./config:/config
       - ${MEDIA_ROOT}:/data
     labels:
       - nebula.app=plex

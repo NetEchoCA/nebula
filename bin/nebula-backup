@@ -32,8 +32,14 @@ NOTIFY=${NEBULA_NOTIFY:-/usr/local/sbin/nebula-notify}
 SSH_KEY=/root/.ssh/nebula-backup
 SECONDARY_SHOWN="$(mask_url "${BACKUP_SECONDARY:-}")"   # never print the offsite login
 NO_STOP=" homepage code-server vscode "   # safe to back up while running
-ADOPTED_LAYOUT=0                          # adopted server: each app's data lives in its own folder
-[[ ${ADOPTED:-no} =~ ^(1|y|yes|true|on)$ ]] && ADOPTED_LAYOUT=1
+# Each app's data lives in its own folder (<apps>/<app>/config, …), so an app's snapshot is
+# its whole folder. Older nebula installs kept the data in /opt/nebula/appdata instead
+# (until `nebula move-apps`).
+LEGACY_APPDATA="${NEBULA_HOME:-/opt/nebula}/appdata"
+ADOPTED_LAYOUT=1
+if [[ ! ${ADOPTED:-no} =~ ^(1|y|yes|true|on)$ ]] && [[ -n $(ls -A "$LEGACY_APPDATA" 2>/dev/null) ]]; then
+  ADOPTED_LAYOUT=0
+fi
 
 log()  { logger -t nebula-backup -- "$*" 2>/dev/null; printf '%s %s\n' "$(date '+%H:%M:%S')" "$*"; }
 
@@ -97,6 +103,8 @@ exclude_file() {
 **/Plex Media Server/Updates
 **/Plex Media Server/Plug-in Support/Caches
 EOF
+  # Immich's database goes in as a dump (a live copy of its files isn't usable)
+  printf '%s\n' "$STACK_DIR/immich/postgres" >>"$f"
   if [[ ${BACKUP_INCLUDE_PLEX_METADATA:-no} != yes ]]; then
     printf '%s\n' "**/Plex Media Server/Metadata" "**/Plex Media Server/Media" >>"$f"
   fi
@@ -106,9 +114,9 @@ EOF
 app_dirs() {   # appdata folders that belong to an app folder
   if ((ADOPTED_LAYOUT)); then printf '%s\n' "$STACK_DIR/$1"; return; fi
   case $1 in
-    qbittorrent) printf '%s\n' "$APPDATA/qbittorrent" "$APPDATA/gluetun" ;;
+    qbittorrent) printf '%s\n' "$LEGACY_APPDATA/qbittorrent" "$LEGACY_APPDATA/gluetun" ;;
     immich)      ;;                          # database goes in as a dump; photos are on the NAS
-    *)           printf '%s\n' "$APPDATA/$1" ;;
+    *)           printf '%s\n' "$LEGACY_APPDATA/$1" ;;
   esac
 }
 

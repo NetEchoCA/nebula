@@ -9,8 +9,8 @@ services:
       - INITIAL_ADMIN_EMAIL=${NPM_EMAIL}
       - INITIAL_ADMIN_PASSWORD=${NPM_PASSWORD}
     volumes:
-      - ${APPDATA}/npm/data:/data
-      - ${APPDATA}/npm/letsencrypt:/etc/letsencrypt
+      - ./data:/data
+      - ./letsencrypt:/etc/letsencrypt
     ports:
       - "80:80"
       - "443:443"

@@ -15,9 +15,9 @@ services:
       - PASSWORD=${APP_PASSWORD}
       - DEFAULT_WORKSPACE=/config/workspace
     volumes:
-      - ${APPDATA}/code-server:/config
+      - ./config:/config
       - ${DOCKER_ROOT}:/config/workspace/apps
-      - ${APPDATA}/homepage:/config/workspace/homepage
+      - ${DOCKER_ROOT}/homepage/config:/config/workspace/homepage
     ports:
       - "8443:8443"
     labels:

@@ -144,9 +144,9 @@ derive_config() {
   ADMIN_HOME=""
   [[ -n ${ADMIN_USER:-} ]] && ADMIN_HOME="$(getent passwd "$ADMIN_USER" 2>/dev/null | cut -d: -f6 || true)"
   ADMIN_HOME="${ADMIN_HOME:-/home/${ADMIN_USER:-ADMIN_USER_NOT_SET}}"
-  DOCKER_ROOT="${DOCKER_ROOT:-$ADMIN_HOME/docker}"
+  # One folder per app (compose.yml, .env and its data), owned by the server, not a person
+  DOCKER_ROOT="${DOCKER_ROOT:-/srv/docker}"
   STACK_DIR="$DOCKER_ROOT"
-  APPDATA="${APPDATA:-$NEBULA_HOME/appdata}"
   SMB_CREDENTIALS_FILE="${SMB_CREDENTIALS_FILE:-$ADMIN_HOME/.smbcredentials}"
   TZ="${TIMEZONE:-Etc/UTC}"
   if id "$ADMIN_USER" >/dev/null 2>&1; then

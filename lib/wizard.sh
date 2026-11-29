@@ -765,7 +765,7 @@ run_wizard() {
   fi
 
   section "Users"
-  ask ADMIN_USER "Name of the admin account to create (owns the apps in ~/docker + NAS credentials)"
+  ask ADMIN_USER "Name of the admin account to create (owns the apps in /srv/docker + NAS credentials)"
   while [[ ! $ADMIN_USER =~ ^[a-z_][a-z0-9_-]*$ || $ADMIN_USER == root ]]; do
     warn "Use lowercase letters, digits, - or _ (and not root)."
     ADMIN_USER=""
@@ -926,7 +926,7 @@ run_wizard() {
   ask_yn DOCKERMGR_WEB "Install dockermgr-web (start/stop/update page for the apps)?"
   if [[ $DOCKERMGR_WEB == yes ]]; then
     ask DOCKERMGR_WEB_REPO "dockermgr-web git repo"
-    info "It manages the apps in ${DOCKER_ROOT:-~$ADMIN_USER/docker} as $ADMIN_USER, on port ${DOCKERMGR_WEB_PORT:-5050}."
+    info "It manages the apps in ${DOCKER_ROOT:-/srv/docker} as $ADMIN_USER, on port ${DOCKERMGR_WEB_PORT:-5050}."
     ask DOCKERMGR_WEB_USER "dockermgr-web login name (blank = ${APP_USERNAME:-admin})"
     while [[ -n $DOCKERMGR_WEB_USER && ! $DOCKERMGR_WEB_USER =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$ ]]; do
       warn "Use 1-32 letters, numbers, dots, dashes or underscores."
