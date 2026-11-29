@@ -1076,6 +1076,26 @@ class DoctorTests(EngineTest):
             srv.shutdown()
             srv.server_close()
 
+    def test_plex_remote_access_check(self):
+        n = load_engine(self.tmp, APPS="plex", HOST_IP="192.168.1.50")
+        cases = [({"MyPlex": {"mappingState": "mapped", "publicPort": "32400"}}, "ok", "remote access works"),
+                 ({"MyPlex": {"mappingState": "failed", "mappingError": "unreachable"}}, "warn", "not working (unreachable)"),
+                 ({"MyPlex": {"mappingState": "waiting"}}, "warn", "not confirmed yet"),
+                 (None, "warn", "not confirmed yet")]
+        for body, level, text in cases:
+            n.http = lambda *a, body=body, **k: (200 if body else 0, body)
+            d = n.Doctor()
+            n.plex_remote_check(d, "Plex", "tok")
+            self.assertEqual(d.results[0][1], level, body)
+            self.assertIn(text, d.results[0][2])
+            if level == "warn":
+                self.assertIn("192.168.1.50:32400", d.results[0][2])
+        n = load_engine(self.tmp, APPS="plex", PLEX_REMOTE="no")
+        n.http = lambda *a, **k: self.fail("home-only servers aren't checked")
+        d = n.Doctor()
+        n.plex_remote_check(d, "Plex", "tok")
+        self.assertEqual(d.results, [])
+
     def test_adopted_server_reads_arr_config_xml(self):
         n = load_engine(self.tmp, ADOPTED="yes")
         f = self.tmp / "docker" / "sonarr" / "config"

@@ -189,6 +189,7 @@ PLEX_CLAIM=""
 # and nebula claims the server itself; the claim token above is only a fallback.
 PLEX_SERVER_NAME=""                # blank = the hostname
 PLEX_HW_TRANSCODE="auto"           # auto = use an Intel/AMD/NVIDIA GPU if found (needs Plex Pass); off
+PLEX_REMOTE="yes"                  # yes = remind (wizard + nebula doctor) to forward TCP 32400 on the router; no = home-only
 
 # ---- Reverse proxy (Nginx Proxy Manager) ------------------------------------
 # Every app gets https://<app>.<SERVER_LABEL>.<BASE_DOMAIN>, e.g. with

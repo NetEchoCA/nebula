@@ -54,4 +54,13 @@ check "one share with subfolders still works" "$MEDIA_ROOT|$LIB_MOVIES|$DL_TORRE
 NAS_HOST=nas; SMB_USERNAME=me; SMB_PASSWORD=wrong; NAS_SHARES="old=/mnt/old"
 wizard_nas >/dev/null 2>&1 || true
 check "bad login falls back to manual entry" "$NAS_SHARES" "old=/mnt/old"
+
+# Plex: the port-forward reminder keeps remote access on unless the answer is "n"
+PLEX_REMOTE=""; STATIC_ADDRESS=192.168.1.50/24
+check "plex reminder shows the server's IP" "$(wizard_plex_remote 2>&1 | grep -c '192.168.1.50:32400')" "1"
+wizard_plex_remote >/dev/null 2>&1
+check "plex remote access on by default" "$PLEX_REMOTE" "yes"
+PLEX_REMOTE=no
+check "home-only plex: no reminder" "$(wizard_plex_remote 2>&1)" ""
+STATIC_ADDRESS=""
 exit $fail

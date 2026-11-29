@@ -2740,7 +2740,8 @@ def doctor_app_api(d: Doctor, app: str) -> None:
             return d.bad(f"{t}: not claimed – run: sudo nebula plex-login")
         st, body = http("GET", f"{local_url(app)}/library/sections?X-Plex-Token={tok}")
         n = len(((body or {}).get("MediaContainer") or {}).get("Directory") or []) if isinstance(body, dict) else 0
-        return d.ok(f"{t}: claimed, {n} libraries")
+        d.ok(f"{t}: claimed, {n} libraries")
+        return plex_remote_check(d, t, tok)
     if app == "tautulli":
         st, body = http("GET", f"{local_url(app)}/api/v2?apikey={S.get('TAUTULLI_API_KEY')}&cmd=get_server_friendly_name")
         ok_ = isinstance(body, dict) and body.get("response", {}).get("result") == "success"
@@ -2803,6 +2804,29 @@ def doctor_nas(d: Doctor) -> None:
                     if fs and fs not in ("cifs", "smb3", "nfs", "nfs4"):
                         d.bad(f"{i.get('Name', cid).lstrip('/')}: sees the local folder at {dest}, not the share – sudo nebula mounts")
                     break
+
+
+def plex_remote_state(tok: str) -> dict:
+    """Plex's own view of remote access: mappingState mapped / waiting / failed / unknown."""
+    st, body = http("GET", f"{local_url('plex')}/myplex/account?X-Plex-Token={tok}", timeout=10)
+    if st != 200 or not isinstance(body, dict):
+        return {}
+    return body.get("MyPlex") or body.get("MediaContainer") or {}
+
+
+def plex_remote_check(d, t: str, tok: str) -> None:
+    if env("PLEX_REMOTE", "yes").lower() in ("no", "off", "false", "0"):
+        return
+    acct = plex_remote_state(tok)
+    state = acct.get("mappingState", "")
+    if state == "mapped":
+        port = acct.get("publicPort") or "32400"
+        return d.ok(f"{t}: remote access works (public port {port})")
+    hint = (f"forward TCP 32400 on the router to {env('HOST_IP')}:32400, then Plex > Settings > Remote Access > Retry"
+            " (or PLEX_REMOTE=no for home-only)")
+    if state in ("waiting", ""):
+        return d.warn(f"{t}: remote access not confirmed yet – {hint}")
+    d.warn(f"{t}: remote access not working ({acct.get('mappingError') or state}) – {hint}")
 
 
 def cmd_doctor() -> int:

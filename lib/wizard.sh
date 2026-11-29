@@ -27,7 +27,7 @@ WIZARD_VARS=(
   USENET_HOST USENET_PORT USENET_SSL USENET_USERNAME USENET_PASSWORD USENET_CONNECTIONS
   NZBGEEK_API_KEY PROWLARR_INDEXERS
   BACKUP BACKUP_SHARE BACKUP_PASSWORD BACKUP_OFFSITE BACKUP_SECONDARY
-  WEATHER_LABEL WEATHER_LAT WEATHER_LON
+  WEATHER_LABEL WEATHER_LAT WEATHER_LON PLEX_REMOTE
   UPS_MODE UPS_NAS_HOST UPS_NAS_TYPE UPS_NAME UPS_USER UPS_PASSWORD UPS_SHUTDOWN_AFTER
   NOTIFY_URL NOTIFY_TOKEN NPM_EMAIL NPM_PASSWORD DOCKERMGR_WEB_USER DOCKERMGR_WEB_PASSWORD SERVER_LABEL BASE_DOMAIN DOMAIN CLOUDFLARE_DNS_API_TOKEN DOCKERMGR_WEB DOCKERMGR_WEB_REPO DOCKERMGR_WEB_TOKEN
   TAILSCALE TS_AUTHKEY TS_ADVERTISE_ROUTES TS_API_KEY TS_SSH
@@ -799,6 +799,7 @@ run_wizard() {
 
   if app_enabled plex && command -v python3 >/dev/null 2>&1; then
     section "Plex"
+    wizard_plex_remote
     local plex_now=yes
     info "Signing in now lets nebula claim the server for your (Plex Pass) account and finish Plex unattended."
     ask_yn plex_now "Sign in to Plex now with a plex.tv/link code?"
@@ -998,4 +999,25 @@ validate_config() {
     for a in "${errs[@]}"; do printf '%s%s %s%s\n' "$C_RED" "$S_FAIL" "$a" "$C_RESET" >&2; done
     die "Fix $NEBULA_CONF (or run: nebula deploy --reconfigure)"
   fi
+}
+
+# Plex remote access (watching away from home) needs TCP 32400 forwarded on the router.
+# Shown before Plex is set up, so the forward is in place when Plex first checks it.
+wizard_plex_remote() {
+  local ip gw ans
+  ip=${STATIC_ADDRESS%/*}
+  [[ -n $ip ]] || ip="$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<NF;i++) if($i=="src"){print $(i+1); exit}}')"
+  gw=${STATIC_GATEWAY:-$(ip -4 route show default 2>/dev/null | awk '{print $3; exit}')}
+  [[ ${PLEX_REMOTE:-yes} == no ]] && return 0
+  tprintf '  Plex remote access (watching away from home) needs a port forward on the router:\n'
+  tprintf '    TCP %s32400%s  ->  %s%s:32400%s\n' "$C_BOLD" "$C_RESET" "$C_BOLD" "${ip:-this server}" "$C_RESET"
+  [[ -n $gw ]] && tprintf '    Router admin page: %shttp://%s%s (usually under Port Forwarding / NAT / Virtual Server)\n' "$C_BOLD" "$gw" "$C_RESET"
+  [[ -z ${STATIC_ADDRESS:-} ]] && tprintf '    Give the server a fixed IP (or a DHCP reservation) so the forward keeps pointing at it.\n'
+  ans=""
+  ask ans "Press Enter once it's forwarded (l = later, n = no remote access)" ""
+  case ${ans,,} in
+    n|no) PLEX_REMOTE=no; info "OK – Plex stays home-only (set PLEX_REMOTE=yes later to get the reminder back)" ;;
+    l|later) PLEX_REMOTE=yes; info "OK – nebula doctor reminds you until Plex reports remote access working" ;;
+    *) PLEX_REMOTE=yes; ok "Plex checks the forward itself once it's set up – nebula doctor shows the result" ;;
+  esac
 }
