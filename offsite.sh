@@ -9,7 +9,7 @@
 #   curl -fsSL https://nebula.netecho.ca/offsite.sh | bash -s -- add alex-server
 #   curl -fsSL https://nebula.netecho.ca/offsite.sh | bash -s -- list
 #   ... url NAME       copy NAME's offsite address (with its login) to the clipboard
-#   ... remove NAME    turn NAME's login off (its backups are kept)
+#   ... remove NAME    turn NAME's login off (its backups are kept; --delete-data deletes them too)
 #
 # add NAME [QUOTA_GB] (default 50) is safe to re-run. It creates NAME's dataset with
 # that quota, then a login that can only reach NAME's own backups, and checks that
@@ -32,7 +32,7 @@ SELF="curl -fsSL https://nebula.netecho.ca/offsite.sh | bash -s --"
 die() { printf 'offsite: %s\n' "$*" >&2; exit 1; }
 usage() {
   cat <<EOF
-Usage: offsite.sh add NAME [QUOTA_GB] | list | url NAME | remove NAME
+Usage: offsite.sh add NAME [QUOTA_GB] | list | url NAME | remove NAME [--delete-data]
   e.g. $SELF add alex-server
 EOF
   exit "${1:-2}"
@@ -202,9 +202,10 @@ cmd_list() {
   return 0
 }
 
-cmd_remove() {
-  local name=$1 c
+cmd_remove() {   # NAME [--delete-data]
+  local name=$1 del=${2:-} c
   valid_name "$name"
+  [[ -z $del || $del == --delete-data ]] || die "unknown option $del (only --delete-data)"
   if in_htpasswd "$name"; then
     # rewrite in place so the file keeps rest-server's owner
     grep -v "^$name:" "$HTPASSWD" >"$HTPASSWD.tmp" || true
@@ -216,7 +217,24 @@ cmd_remove() {
     say "$name has no login"
   fi
   save_login "$name"
-  ds_exists "$DS/$name" && say "Its backups are kept in $DS/$name – delete that dataset in TrueNAS (Datasets) once you're sure."
+  if [[ $del == --delete-data ]] && ds_exists "$DS/$name"; then
+    # the running backup server holds every dataset open: stop it for the delete
+    say "Stopping the backup server for a moment to delete $DS/$name..."
+    midclt call -j app.stop "$APP" >/dev/null 2>&1 || true
+    # TrueNAS's delete job can stay "running" after the dataset is gone: watch the dataset
+    ( timeout 600 midclt call -j pool.dataset.delete "$DS/$name" '{"recursive": true}' >/dev/null 2>&1 & )
+    local i
+    for i in $(seq 1 100); do ds_exists "$DS/$name" || break; sleep 3; done
+    if ds_exists "$DS/$name"; then
+      say "!! Couldn't delete $DS/$name – delete it in TrueNAS (Datasets)"
+    else
+      say "Deleted $DS/$name and its snapshots"
+    fi
+    midclt call -j app.start "$APP" >/dev/null
+    wait_container >/dev/null && say "Backup server running again"
+  elif ds_exists "$DS/$name"; then
+    say "Its backups are kept in $DS/$name – delete them with: remove $name --delete-data"
+  fi
   return 0
 }
 
