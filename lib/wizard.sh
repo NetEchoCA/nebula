@@ -132,6 +132,7 @@ wizard_nas() {
   local -a shares=() picked=()
   local i n def="" sh
   mapfile -t shares <<<"$PROBE_SHARES"
+  NAS_SHARE_LIST="$PROBE_SHARES"     # all the NAS's shares, for the backups question
   tprintf '  Shares on %s:\n' "$NAS_HOST"
   for i in "${!shares[@]}"; do
     tprintf '    %2d) %s\n' $((i + 1)) "${shares[$i]}"
@@ -256,17 +257,38 @@ wizard_backup() {
   ask_yn BACKUP "Back up to the NAS every night?"
   [[ $BACKUP == yes ]] || return 0
 
-  local -a mps=() ; local entry i def=1 pick
+  # The mounted shares, plus the NAS's other shares (e.g. a "backup" share), which get
+  # mounted just for the backups, outside the folder the apps see.
+  local -a mps=() extra=(); local entry i def="" pick sh
   for entry in $NAS_SHARES; do mps+=("${entry#*=}"); done
-  if ((${#mps[@]} > 1)); then
+  while IFS= read -r sh; do
+    [[ -n $sh && $sh != *" "* && " $NAS_SHARES " != *" $sh="* ]] && extra+=("$sh")
+  done <<<"${NAS_SHARE_LIST:-}"
+  if ((${#mps[@]} + ${#extra[@]} > 1)); then
     for i in "${!mps[@]}"; do
       tprintf '    %d) %s\n' $((i + 1)) "${mps[$i]}"
-      [[ ${mps[$i]} == "${BACKUP_SHARE:-}" || ( -z ${BACKUP_SHARE:-} && ${mps[$i],,} == *backup* ) ]] && def=$((i + 1))
+      [[ ${mps[$i]} == "${BACKUP_SHARE:-}" ]] && def=$((i + 1))
+      [[ -z $def && -z ${BACKUP_SHARE:-} && ${mps[$i],,} == *backup* ]] && def=$((i + 1))
     done
-    ask pick "Which share keeps the backups?" "$def"
-    [[ $pick =~ ^[0-9]+$ ]] && ((pick >= 1 && pick <= ${#mps[@]})) && BACKUP_SHARE="${mps[$((pick - 1))]}"
+    for i in "${!extra[@]}"; do
+      tprintf '    %d) the NAS share "%s" (mounted just for backups at %s)\n' $((${#mps[@]} + i + 1)) "${extra[$i]}" "$(_backup_mp "${extra[$i]}")"
+      [[ -z $def && ${extra[$i],,} == *backup* ]] && def=$((${#mps[@]} + i + 1))
+    done
+    ask pick "Which share keeps the backups?" "${def:-1}"
+    if [[ $pick =~ ^[0-9]+$ ]] && ((pick >= 1 && pick <= ${#mps[@]})); then
+      BACKUP_SHARE="${mps[$((pick - 1))]}"
+    elif [[ $pick =~ ^[0-9]+$ ]] && ((pick > ${#mps[@]} && pick <= ${#mps[@]} + ${#extra[@]})); then
+      sh="${extra[$((pick - ${#mps[@]} - 1))]}"
+      BACKUP_SHARE="$(_backup_mp "$sh")"
+      NAS_SHARES+=" $sh=$BACKUP_SHARE"
+    else
+      BACKUP_SHARE="${mps[0]}"
+    fi
   else
     BACKUP_SHARE="${mps[0]}"
+  fi
+  if [[ "$BACKUP_SHARE/" == "${MEDIA_ROOT:-/nonexistent}/"* ]]; then
+    warn "The backups go in a media share, where the apps can see them. A separate share (e.g. \"backup\" on the NAS) is safer."
   fi
   info "Stored in $BACKUP_SHARE/${BACKUP_PATH:-backups/nebula}/${SERVER_HOSTNAME:-$(hostname -s)}"
 
@@ -288,6 +310,15 @@ wizard_backup() {
 }
 
 # The second (offsite) copy: on nova, on another server over SFTP, or a restic address you have.
+_backup_mp() {   # where a share used only for backups is mounted: /mnt/backup (or /mnt/backup-<share>)
+  local entry
+  for entry in ${NAS_SHARES:-}; do [[ ${entry%%=*} == "$1" ]] && { printf '%s' "${entry#*=}"; return 0; }; done
+  case " ${NAS_SHARES:-} " in
+    *"=/mnt/backup "*) printf '/mnt/backup-%s' "$(tr '[:upper:]' '[:lower:]' <<<"$1" | tr -c 'a-z0-9._-' '-' | sed 's/-*$//')" ;;
+    *) printf '/mnt/backup' ;;
+  esac
+}
+
 wizard_offsite() {
   local name=${SERVER_HOSTNAME:-$(hostname -s)} pick def=1 nova=${NOVA_PUBLIC:-100.86.28.69:8000}
   name=${name,,}

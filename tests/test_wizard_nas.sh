@@ -31,6 +31,13 @@ wizard_nas >/dev/null 2>&1
 check "re-run keeps both shares and their mountpoints" "$NAS_SHARES" "media=/mnt/nas/media photos=/srv/pics"
 check "photos share guessed" "$NAS_PHOTOS_GUESS" "/srv/pics"
 
+# backups: the NAS's own backup share is offered (and suggested), mounted apart from the media
+NAS_HOST=nas; SMB_USERNAME=me; SMB_PASSWORD=right; NAS_SHARES="media=/mnt/nas/media"; BACKUP_SHARE=""
+wizard_nas >/dev/null 2>&1
+BACKUP=yes BACKUP_PASSWORD=pw wizard_backup >/dev/null 2>&1
+check "backup share suggested and mounted for backups only" "$BACKUP_SHARE|$NAS_SHARES" "/mnt/backup|media=/mnt/nas/media backup=/mnt/backup"
+BACKUP_SHARE=""
+
 # media spread over a share each (like nova): their parent folder becomes /data
 NAS_HOST=nas; SMB_USERNAME=me; SMB_PASSWORD=right; NAS_SHARES="movies=/mnt/nas/movies tv=/mnt/nas/tv downloads=/mnt/nas/downloads"
 wizard_nas >/dev/null 2>&1

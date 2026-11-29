@@ -6,7 +6,7 @@ if [[ -n $auth ]] && ! grep -q 'password = right' "$auth"; then
   echo "session setup failed: NT_STATUS_LOGON_FAILURE" >&2; exit 1
 fi
 if [[ $args == *"-L //"* ]]; then
-  printf 'Disk|media|Media share\nDisk|photos|\nDisk|movies|\nDisk|tv|\nDisk|downloads|\nDisk|backup$|hidden\nIPC|IPC$|IPC Service (Samba)\nPrinter|hp|printer\n'
+  printf 'Disk|media|Media share\nDisk|photos|\nDisk|movies|\nDisk|tv|\nDisk|downloads|\nDisk|backup|\nDisk|backup$|hidden\nIPC|IPC$|IPC Service (Samba)\nPrinter|hp|printer\n'
   printf 'Server|NAS|NAS server\nWorkgroup|WORKGROUP|NAS\n'
   exit 0
 fi
