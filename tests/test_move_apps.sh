@@ -40,4 +40,7 @@ out2="$(PATH="$T/bin:$PATH" DOCKER_LOG="$T/docker.log" NEBULA_TEST=1 NEBULA_SRC=
   NEBULA_SECRETS="$T/etc/s.env" NEBULA_STATE="$T/state" NEBULA_LOG=/dev/null ADOPT_WRAPPER_CONF="$T/etc/wrapper.conf" \
   bash bin/nebula-move-apps --to "$NEW" --yes 2>&1)"
 check "second run: nothing to do" "$(grep -c "already in $NEW" <<<"$out2")" "1"
+out3="$(NEBULA_TEST=1 NEBULA_SRC="$PWD" NEBULA_CONF="$T/etc/nebula.conf" NEBULA_SECRETS="$T/etc/s.env" NEBULA_STATE="$T/state" \
+  NEBULA_LOG=/dev/null ADOPT_WRAPPER_CONF="$T/etc/wrapper.conf" bash bin/nebula-move-apps --to "$T/my apps" --yes 2>&1)"
+check "a path with spaces is refused (dockermgr-web can't use it)" "$(grep -c "without spaces" <<<"$out3")" "1"
 exit $fail

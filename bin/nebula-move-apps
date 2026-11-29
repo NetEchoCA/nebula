@@ -29,6 +29,11 @@ while (($#)); do
 done
 NEW=${NEW%/}
 WRAPPER_CONF=${ADOPT_WRAPPER_CONF:-/etc/dockermgr-wrapper.conf}
+# dockermgr-web needs a real folder, without spaces, and real app folders directly in it
+[[ $NEW == /* && $NEW != *" "* ]] || die "The apps folder must be a full path without spaces ($NEW)"
+[[ -L $NEW ]] && die "$NEW is a link – dockermgr-web needs a real folder"
+MANAGED=""
+[[ -r $WRAPPER_CONF ]] && MANAGED="$(sed -nE 's#^MANAGED_USER=([a-z_][a-z0-9_-]*)$#\1#p' "$WRAPPER_CONF" | head -1)"
 
 # Where the apps are now
 OLD=""
@@ -118,9 +123,20 @@ done
 if [[ $TEST != 1 ]]; then
 getent group dockeradmin >/dev/null || groupadd dockeradmin
 for u in ${ADMIN_USER:-} ${SUDO_USERS:-} ${SUDO_USER:-}; do id "$u" >/dev/null 2>&1 && usermod -aG dockeradmin "$u"; done
-owner=${ADMIN_USER:-root}
+owner=${MANAGED:-${ADMIN_USER:-root}}       # dockermgr-web runs Compose as this user
 chown "$owner:dockeradmin" "$NEW"; chmod 2775 "$NEW"
 for a in "${apps[@]}"; do chgrp dockeradmin "$NEW/$a" && chmod g+rwxs "$NEW/$a"; done
+# that user must read each compose file and write each app folder (the data inside keeps
+# its owners – e.g. a database's files must stay its own)
+if id "$owner" >/dev/null 2>&1; then
+  for a in "${apps[@]}"; do
+    f="$(compose_of "$NEW/$a")"
+    if ! runuser -u "$owner" -- test -r "$f" -a -w "$NEW/$a"; then
+      chown "$owner" "$NEW/$a" "$f"; [[ -f $NEW/$a/.env ]] && chown "$owner" "$NEW/$a/.env"
+      info "$a: gave $owner its folder and compose file"
+    fi
+  done
+fi
 fi
 
 # 6. settings that name the folder
@@ -143,5 +159,16 @@ else
   for a in "${running[@]}"; do
     if dc "$NEW/$a" up -d >/dev/null 2>&1; then ok "$a started"; else warn "$a didn't start – check: nebula compose $a logs"; fi
   done
+fi
+# dockermgr-web should list every app again
+if [[ $TEST != 1 ]] && command -v dockermgr >/dev/null 2>&1 && [[ -f $WRAPPER_CONF ]]; then
+  listed="$(dockermgr status 2>&1 || true)"
+  missing=()
+  for a in "${apps[@]}"; do grep -qw -- "$a" <<<"$listed" || missing+=("$a"); done
+  if ((${#missing[@]})); then
+    warn "dockermgr-web doesn't list: ${missing[*]} – check: sudo dockermgr status"
+  else
+    ok "dockermgr-web lists all ${#apps[@]} apps"
+  fi
 fi
 ok "Done – the apps live in $NEW"
