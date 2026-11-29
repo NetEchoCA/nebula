@@ -1,19 +1,8 @@
 #!/usr/bin/env bash
 # nebula-motd – the status panel shown when you log in over SSH.
-# Debian runs /etc/update-motd.d/60-nebula as root at every login; that calls
-# `nebula-motd --render`, which writes the panel to /run/nebula-motd, readable only by the
-# dockeradmin group. /etc/profile.d/nebula-motd.sh then shows it to dockeradmin members
-# (and root). Run without options it just prints the panel.
+# Installed as /etc/update-motd.d/60-nebula (Debian runs it, as root, at every login).
 # It only reads what's already there – nothing slow (no package checks), so login stays quick.
 set -u
-if [[ ${1:-} == --render ]]; then
-  out=${NEBULA_MOTD_FILE:-/run/nebula-motd}
-  umask 027
-  "$0" >"$out.new" 2>/dev/null
-  chgrp dockeradmin "$out.new" 2>/dev/null || chmod 600 "$out.new"
-  mv -f "$out.new" "$out"
-  exit 0
-fi
 CONF=${NEBULA_CONF:-/etc/nebula/nebula.conf}
 STATE=${NEBULA_STATE:-/var/lib/nebula}
 # shellcheck disable=SC1090
