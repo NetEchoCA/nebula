@@ -108,8 +108,12 @@ wizard_adopt() {
     for e in $NAS_SHARES; do mps+=("${e#*=}"); done
     BACKUP_SHARE="${mps[0]}"
     if ((${#mps[@]} > 1)); then
-      for i in "${!mps[@]}"; do tprintf '    %d) %s\n' $((i + 1)) "${mps[$i]}"; done
-      ask pick "Which share keeps the backups?" 1
+      local def=1
+      for i in "${!mps[@]}"; do
+        tprintf '    %d) %s\n' $((i + 1)) "${mps[$i]}"
+        [[ $def == 1 && ${mps[$i],,} == *backup* ]] && def=$((i + 1))   # suggest a backup share, not media
+      done
+      ask pick "Which share keeps the backups?" "$def"
       [[ $pick =~ ^[0-9]+$ ]] && ((pick >= 1 && pick <= ${#mps[@]})) && BACKUP_SHARE="${mps[$((pick - 1))]}"
     fi
     info "Nightly to $BACKUP_SHARE/backups/nebula/$SERVER_HOSTNAME (each app paused a few seconds, not the whole stack)."

@@ -59,7 +59,7 @@ _lockable_parents() {
     while IFS= read -r e; do
       grep -qxF "$e" <<<"$all" || { only=0; break; }
     done < <(find "$parent" -mindepth 1 -maxdepth 1 2>/dev/null)
-    ((only)) && printf '%s\n' "$parent"
+    if ((only)); then printf '%s\n' "$parent"; fi   # (a bare "((only)) &&" ends the loop with an error)
   done
   return 0
 }
