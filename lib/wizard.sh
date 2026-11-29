@@ -55,7 +55,7 @@ EOF
 # ---- NAS: log in, list the shares, look inside the media share -------------
 _mp_for_share() {   # /mnt/nas/<share>, or the mountpoint already configured for it
   local share=$1 entry
-  for entry in ${NAS_SHARES_BEFORE:-${NAS_SHARES:-}}; do
+  for entry in ${NAS_SHARES:-} ${NAS_SHARES_BEFORE:-}; do
     [[ ${entry%%=*} == "$share" ]] && { printf '%s' "${entry#*=}"; return 0; }
   done
   printf '/mnt/nas/%s' "$(tr '[:upper:]' '[:lower:]' <<<"$share" | tr -c 'a-z0-9._-' '-' | sed 's/-*$//')"
@@ -166,21 +166,33 @@ wizard_nas() {
   done
   local NAS_SHARES_BEFORE="${NAS_SHARES:-}"
   NAS_SHARES=""
-  for sh in "${picked[@]}"; do NAS_SHARES+="$sh=$(_mp_for_share "$sh") "; done
+  local mp; local -a mpicked=()
+  for sh in "${picked[@]}"; do
+    mp="$(_mp_for_share "$sh")"
+    # a backup share is mounted apart from the media (/mnt/backup), out of the apps' sight
+    if [[ ${sh,,} == *backup* ]]; then
+      [[ " $NAS_SHARES_BEFORE " == *" $sh="* ]] || mp="$(_backup_mp "$sh")"
+      info "$sh -> $mp (for backups, apart from the media the apps see)"
+    else
+      mpicked+=("$sh")
+    fi
+    NAS_SHARES+="$sh=$mp "
+  done
   NAS_SHARES="${NAS_SHARES% }"
+  ((${#mpicked[@]})) || mpicked=("${picked[@]}")
 
   # 3. Where are the movies/TV/downloads: in one share, or a share each?
-  local media="${picked[0]}" spread=no
+  local media="${mpicked[0]}" spread=no
   local -a dirs=()
-  if ((${#picked[@]} > 1)); then
+  if ((${#mpicked[@]} > 1)); then
     local mdef=1 hits=0 nparents
     tprintf '  Mounting:\n'
-    for i in "${!picked[@]}"; do
-      tprintf '    %2d) %s -> %s\n' $((i + 1)) "${picked[$i]}" "$(_mp_for_share "${picked[$i]}")"
-      [[ ${picked[$i],,} == media ]] && mdef=$((i + 1))
-      case ${picked[$i],,} in movies|movie|films|film|tv|tvshows|shows|series|television|music|downloads|download|torrents|usenet) hits=$((hits + 1)) ;; esac
+    for i in "${!mpicked[@]}"; do
+      tprintf '    %2d) %s -> %s\n' $((i + 1)) "${mpicked[$i]}" "$(_mp_for_share "${mpicked[$i]}")"
+      [[ ${mpicked[$i],,} == media ]] && mdef=$((i + 1))
+      case ${mpicked[$i],,} in movies|movie|films|film|tv|tvshows|shows|series|television|music|downloads|download|torrents|usenet) hits=$((hits + 1)) ;; esac
     done
-    nparents="$(for sh in "${picked[@]}"; do dirname "$(_mp_for_share "$sh")"; done | sort -u | wc -l)"
+    nparents="$(for sh in "${mpicked[@]}"; do dirname "$(_mp_for_share "$sh")"; done | sort -u | wc -l)"
     tprintf '  Where are your movies, TV and downloads?\n'
     tprintf '    1) all in one of these shares\n'
     tprintf '    2) spread over them (e.g. a share each for movies, tv and downloads)\n'
@@ -196,7 +208,7 @@ wizard_nas() {
     if [[ $spread != yes ]]; then
       local mnum=""
       ask mnum "Which one holds your movies/TV/downloads? (number)" "$mdef"
-      [[ $mnum =~ ^[0-9]+$ ]] && ((mnum >= 1 && mnum <= ${#picked[@]})) && media="${picked[$((mnum - 1))]}"
+      [[ $mnum =~ ^[0-9]+$ ]] && ((mnum >= 1 && mnum <= ${#mpicked[@]})) && media="${mpicked[$((mnum - 1))]}"
     fi
   fi
 
@@ -205,9 +217,9 @@ wizard_nas() {
   local PROBE_MOVIES_FOUND=0 PROBE_TV_FOUND=0 PROBE_MUSIC_FOUND=0 PROBE_TORRENTS_FOUND=0 PROBE_USENET_FOUND=0 PROBE_PHOTOS_FOUND=0
   if [[ $spread == yes ]]; then
     # the apps get the shares' common parent as /data, so each share is a folder in it
-    MEDIA_ROOT="$(dirname "$(_mp_for_share "${picked[0]}")")"
+    MEDIA_ROOT="$(dirname "$(_mp_for_share "${mpicked[0]}")")"
     local -a pairs=()
-    for sh in "${picked[@]}"; do dirs+=("$(basename "$(_mp_for_share "$sh")")"); pairs+=("$sh=${dirs[-1]}"); done
+    for sh in "${mpicked[@]}"; do dirs+=("$(basename "$(_mp_for_share "$sh")")"); pairs+=("$sh=${dirs[-1]}"); done
     eval "$(nebula_py smb-layout-multi "$NAS_HOST" "$auth" "${pairs[@]}")"
     [[ -n $auth && $auth != - ]] && rm -f "$auth"
     tprintf '\n'; _show_share_lines "$PROBE_DIRS"
@@ -271,6 +283,10 @@ wizard_backup() {
   while IFS= read -r sh; do
     [[ -n $sh && $sh != *" "* && " $NAS_SHARES " != *" $sh="* ]] && extra+=("$sh")
   done <<<"${NAS_SHARE_LIST:-}"
+  # only offer shares named like backups, if the NAS has any (not tdarr_cache and the like)
+  local -a bk=()
+  for sh in "${extra[@]}"; do [[ ${sh,,} == *backup* ]] && bk+=("$sh"); done
+  ((${#bk[@]})) && extra=("${bk[@]}")
   if ((${#mps[@]} + ${#extra[@]} > 1)); then
     for i in "${!mps[@]}"; do
       tprintf '    %d) %s\n' $((i + 1)) "${mps[$i]}"
@@ -336,7 +352,7 @@ wizard_offsite() {
     *) def=4 ;;
   esac
   tprintf '    1) no second copy\n'
-  tprintf '    2) on nova (set up near the end of the install: you type nova'"'"'s SSH and sudo passwords)\n'
+  tprintf '    2) on nova (you type nova'"'"'s SSH and sudo passwords once)\n'
   tprintf '    3) on another server over SSH (SFTP)\n'
   tprintf '    4) a restic repository address I already have\n'
   ask pick "Second (offsite) copy" "$def"
@@ -424,7 +440,7 @@ tcp_open() { timeout 5 bash -c ": </dev/tcp/$1/$2" 2>/dev/null; }
 # (or skipped): key expiry off, the subnet route approved, and with an offsite copy on
 # nova, the ACL letting it reach nova (port 8000 for good, port 22 while it's set up).
 ts_checklist() {
-  local name=${SERVER_HOSTNAME:-$(hostname -s)} ip routes nova=${NOVA_PUBLIC:-100.86.28.69:8000} ans shown=0
+  local name=${SERVER_HOSTNAME:-$(hostname -s)} ip routes nova=${NOVA_PUBLIC:-100.86.28.69:8000} ans shown=""
   name=${name,,}
   local nova_ip=${nova%%:*} nova_port=${nova##*:}
   ts_load
@@ -442,8 +458,8 @@ ts_checklist() {
       tcp_open "$nova_ip" "$nova_port" || todo+=("let it reach nova on tcp:$nova_port")
     fi
     if ((${#todo[@]} == 0)); then ok "Tailscale admin console: all set for $name (${ip:-?})"; return 0; fi
-    ((shown)) || ts_checklist_help "$name" "$ip" "$routes" "$nova_ip" "$nova_port"
-    shown=1
+    # how-to for what's still missing (again only when that list changed)
+    if [[ "${todo[*]}" != "$shown" ]]; then ts_checklist_help "$name" "$ip" "$routes" "$nova_port" "${todo[@]}"; shown="${todo[*]}"; fi
     tprintf '  %sStill to do:%s %s\n' "$C_YELLOW" "$C_RESET" "$(printf '%s; ' "${todo[@]}" | sed 's/; $//')"
     have_tty || { warn "Tailscale admin console still needs: ${todo[*]}"; return 0; }
     ans=""; ask ans "Press Enter to check again once that's done (s = skip)" ""
@@ -453,25 +469,29 @@ ts_checklist() {
   done
 }
 
-ts_checklist_help() {   # NAME IP ROUTES NOVA_IP NOVA_PORT
-  local b=$C_BOLD r=$C_RESET c=$C_CYAN
+ts_checklist_help() {   # NAME IP ROUTES NOVA_PORT TODO... – how to do each item still to do
+  local b=$C_BOLD r=$C_RESET c=$C_CYAN name=$1 ip=$2 routes=$3 port=$4 todo
+  shift 4; todo=" $* "
   {
     printf '\n  %sIn the Tailscale admin console%s  %shttps://login.tailscale.com/admin%s\n' "$b" "$r" "$c" "$r"
-    printf '  - Machines > %s (%s) > ... > %sDisable key expiry%s, so the server never drops off the tailnet.\n' "$1" "${2:-?}" "$b" "$r"
-    [[ -n $3 ]] && printf '  - Machines > %s > ... > Edit route settings > turn on %s%s%s.\n' "$1" "$b" "$3" "$r"
-    if is_yes "${TS_SSH:-no}"; then
+    [[ $todo == *"key expiry"* ]] &&
+      printf '  - Machines > %s (%s) > ... > %sDisable key expiry%s, so the server never drops off the tailnet.\n' "$name" "${ip:-?}" "$b" "$r"
+    [[ $todo == *"approve the route"* ]] &&
+      printf '  - Machines > %s > ... > Edit route settings > turn on %s%s%s.\n' "$name" "$b" "$routes" "$r"
+    if [[ $todo == *"Tailscale SSH"* ]]; then
       printf '  - Tailscale SSH is on: the ACL'"'"'s "ssh" section must allow it, or nobody can use it.\n'
       printf '    How: %shttps://tailscale.com/s/ssh-policy%s (plain SSH with your key or password works either way).\n' "$c" "$r"
     fi
-    if [[ ${BACKUP_OFFSITE:-} == nova ]]; then
-      printf '  - Access controls, for the offsite copy on nova. Signed in with your own account? Your own\n'
-      printf '    grant already covers this, so skip it. Otherwise:\n'
-      printf '      in "hosts" add:         %s"%s": "%s",%s\n' "$b" "$1" "${2:-<its 100.x IP>}" "$r"
-      printf '      in the grant with "dst": ["nova", "192.168.1.2"], "ip": ["tcp:%s"], add %s"%s"%s to "src"\n' "$5" "$b" "$1" "$r"
-      [[ -n ${BACKUP_SECONDARY:-} ]] || {
-        printf '      and for this setup only (remove it afterwards), add the grant:\n'
-        printf '        %s{"src": ["%s"], "dst": ["nova"], "ip": ["tcp:22"]}%s\n' "$b" "$1" "$r"
-      }
+    if [[ $todo == *"reach nova"* ]]; then
+      printf '  - Access controls, so it can reach nova (it'"'"'s signed in with an account your grants don'"'"'t cover):\n'
+      if [[ $todo == *"tcp:$port"* ]]; then
+        printf '      in "hosts" add:         %s"%s": "%s",%s\n' "$b" "$name" "${ip:-<its 100.x IP>}" "$r"
+        printf '      in the grant with "dst": ["nova", "192.168.1.2"], "ip": ["tcp:%s"], add %s"%s"%s to "src"\n' "$port" "$b" "$name" "$r"
+      fi
+      if [[ $todo == *"tcp:22"* ]]; then
+        printf '      for this setup only (remove it afterwards), add the grant:\n'
+        printf '        %s{"src": ["%s"], "dst": ["nova"], "ip": ["tcp:22"]}%s\n' "$b" "$name" "$r"
+      fi
     fi
     printf '\n'
   } >/dev/tty 2>/dev/null || true

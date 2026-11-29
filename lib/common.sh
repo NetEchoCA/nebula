@@ -31,13 +31,16 @@ fi
 _ts() { date '+%H:%M:%S'; }
 _logfile() { [[ -w "$(dirname "$NEBULA_LOG")" ]] && printf '%s %s\n' "$(date -Is)" "$*" >>"$NEBULA_LOG" 2>/dev/null; return 0; }
 step()  { printf '\n%s%s %s%s\n' "$C_BLUE" "$S_STEP" "$*" "$C_RESET"; _logfile "STEP $*"; }
+# During the wizard, status lines go straight to the terminal like the questions do, so
+# they stay in order even when the output is piped into a log.
+_say() { if [[ ${NEBULA_IN_WIZARD:-0} == 1 ]] && { : >/dev/tty; } 2>/dev/null; then cat >/dev/tty; else cat >&"$1"; fi; }
 info()  {   # in the wizard a bullet, during the install a (grey) time
-  if [[ ${NEBULA_IN_WIZARD:-0} == 1 ]]; then printf '%s%s%s %s\n' "$C_BLUE" "$S_INFO" "$C_RESET" "$*"
+  if [[ ${NEBULA_IN_WIZARD:-0} == 1 ]]; then printf '%s%s%s %s\n' "$C_BLUE" "$S_INFO" "$C_RESET" "$*" | _say 1
   else printf '%s%s%s %s\n' "$C_GRAY" "$(_ts)" "$C_RESET" "$*"; fi
   _logfile "INFO $*"
 }
-ok()    { printf '%s%s%s %s\n' "$C_GREEN" "$S_OK" "$C_RESET" "$*"; _logfile "OK   $*"; }
-warn()  { printf '%s%s %s%s\n' "$C_YELLOW" "$S_WARN" "$*" "$C_RESET" >&2; _logfile "WARN $*"; NEBULA_WARNINGS+=("$*"); }
+ok()    { printf '%s%s%s %s\n' "$C_GREEN" "$S_OK" "$C_RESET" "$*" | _say 1; _logfile "OK   $*"; }
+warn()  { printf '%s%s %s%s\n' "$C_YELLOW" "$S_WARN" "$*" "$C_RESET" | _say 2; _logfile "WARN $*"; NEBULA_WARNINGS+=("$*"); }
 die()   { printf '%s%s %s%s\n' "$C_RED" "$S_FAIL" "$*" "$C_RESET" >&2; _logfile "FAIL $*"; exit 1; }
 declare -ga NEBULA_WARNINGS=()
 
