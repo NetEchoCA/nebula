@@ -1,6 +1,24 @@
 #!/usr/bin/env bash
 # Step: base system – packages, hostname, timezone, automatic security updates.
 
+# The status panel at SSH login (bin/nebula-motd). Debian's own uname line is switched off
+# (the panel shows it) and its standard licence notice in /etc/motd is cleared (a copy is
+# kept). MOTD=no leaves the login message alone.
+_login_panel() {
+  local d=/etc/update-motd.d
+  if ! is_yes "${MOTD:-yes}"; then
+    rm -f "$d/60-nebula"; return 0
+  fi
+  [[ -d $d ]] || return 0
+  ln -sf "$NEBULA_SRC/bin/nebula-motd" "$d/60-nebula"
+  [[ -x $d/10-uname ]] && chmod -x "$d/10-uname"
+  if [[ -f /etc/motd ]] && grep -q "The programs included with the Debian GNU/Linux system" /etc/motd; then
+    [[ -e /etc/motd.before-nebula ]] || cp -a /etc/motd /etc/motd.before-nebula
+    : >/etc/motd
+  fi
+  ok "Status panel shown at SSH login (MOTD=no turns it off)"
+}
+
 step_base() {
   step "Base system"
 
@@ -77,6 +95,7 @@ EOF
   systemctl enable --now nebula-cleanup.timer nebula-monitor.timer >/dev/null 2>&1
   [[ -e $NEBULA_STATE/installed ]] || touch "$NEBULA_STATE/installed"
   ok "Weekly cleanup and the 15-minute health check scheduled"
+  _login_panel
   if [[ -n ${NOTIFY_URL:-} ]]; then
     if /usr/local/sbin/nebula-notify -t rocket "nebula setup" "Alerts from this server will arrive here."; then
       ok "Test alert sent to $NOTIFY_URL"

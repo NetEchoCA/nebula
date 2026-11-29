@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+# nebula-motd – the status panel shown when you log in over SSH.
+# Installed as /etc/update-motd.d/60-nebula (Debian runs it, as root, at every login).
+# It only reads what's already there – nothing slow (no package checks), so login stays quick.
+set -u
+CONF=${NEBULA_CONF:-/etc/nebula/nebula.conf}
+STATE=${NEBULA_STATE:-/var/lib/nebula}
+# shellcheck disable=SC1090
+[[ -r $CONF ]] && source "$CONF" 2>/dev/null
+
+if [[ -z ${NO_COLOR:-} ]]; then
+  B=$'\e[1m' Z=$'\e[0m' G=$'\e[32m' Y=$'\e[33m' R=$'\e[31m' C=$'\e[36m' M=$'\e[35m' W=$'\e[97m' GR=$'\e[90m'
+else
+  B="" Z="" G="" Y="" R="" C="" M="" W="" GR=""
+fi
+OK="${G}✓${Z}" BAD="${R}✗${Z}" WARN="${Y}!${Z}"
+row() { printf '  %s%-9s%s %s\n' "$C" "$1" "$Z" "$2"; }
+ago() {   # seconds -> "3 h ago" / "2 days ago"
+  local s=$1
+  if ((s < 3600)); then echo "$((s / 60)) min ago"
+  elif ((s < 172800)); then echo "$((s / 3600)) h ago"
+  else echo "$((s / 86400)) days ago"; fi
+}
+
+host=$(hostname -s)
+os=$(. /etc/os-release 2>/dev/null; p=${PRETTY_NAME:-Linux}; echo "${p/GNU\/Linux /}")
+title=" $host "
+printf '\n%s━━━%s%s%s%s%s\n' "$M" "$Z$B$W" "$title" "$Z$M" "$(printf '%*s' $((52 - ${#title})) '' | sed 's/ /━/g')" "$Z"
+
+# System
+lan=$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "src") {print $(i + 1); exit}}')
+ts=$(timeout 1 tailscale ip -4 2>/dev/null | head -1)
+up=$(cut -d. -f1 /proc/uptime)
+if ((up >= 86400 * 7)); then upt="$((up / 86400)) days"
+elif ((up >= 86400)); then upt="$((up / 86400)) d $((up % 86400 / 3600)) h"
+elif ((up >= 3600)); then upt="$((up / 3600)) h $((up % 3600 / 60)) min"
+else upt="$((up / 60)) min"; fi
+row "System" "$os · up $upt · load $(cut -d' ' -f1 /proc/loadavg)"
+row "Address" "${lan:-?}${ts:+ · Tailscale $ts}"
+read -r used size pct < <(df -h --output=used,size,pcent / 2>/dev/null | tail -1)
+mem=$(free -h 2>/dev/null | awk '/^Mem:/ {print $3 " of " $2}')
+p=${pct%\%}; mark=$OK; ((p >= 90)) && mark=$BAD; ((p >= 80 && p < 90)) && mark=$WARN
+row "Disk" "$mark / ${used} of ${size} (${pct}) · memory ${mem}"
+
+# Kernel waiting for a reboot (as nebula doctor checks it)
+running=$(uname -r)
+newest=$(find /boot -maxdepth 1 -name 'vmlinuz-*' -printf '%f\n' 2>/dev/null | sed 's/^vmlinuz-//' | sort -V | tail -1)
+if [[ -n $newest && $(printf '%s\n%s\n' "$running" "$newest" | sort -V | tail -1) != "$running" ]]; then
+  row "Reboot" "$WARN needed for the new kernel $newest"
+fi
+
+# NAS shares
+for entry in ${NAS_SHARES:-}; do
+  mp=${entry#*=}
+  if mountpoint -q "$mp" 2>/dev/null && timeout 2 stat -t "$mp" >/dev/null 2>&1; then
+    free=$(df -h --output=avail "$mp" 2>/dev/null | tail -1 | tr -d ' ')
+    row "NAS" "$OK $mp · $free free"
+  else
+    row "NAS" "$BAD $mp ${R}offline${Z} – the guard is retrying (nebula mounts)"
+  fi
+done
+
+# Apps
+root=${DOCKER_ROOT:-/srv/docker}
+if command -v docker >/dev/null 2>&1; then
+  running_n=$(timeout 3 docker ps -q 2>/dev/null | wc -l)
+  stopped=$(timeout 3 docker ps -a --filter status=exited --filter status=dead --format '{{.Names}}' 2>/dev/null \
+    | grep -v -E '^[0-9a-f-]{36}$' | head -5 | tr '\n' ' ')
+  line="$OK $running_n running"
+  [[ -n $stopped ]] && line="$WARN $running_n running · stopped: ${Y}${stopped% }${Z}"
+  row "Apps" "$line · $root"
+fi
+domain=${DOMAIN:-}
+[[ -z $domain && -n ${SERVER_LABEL:-} ]] && domain="$SERVER_LABEL.${BASE_DOMAIN:-netecho.ca}"
+# no domain in nebula's settings (e.g. an adopted server): Homepage's own allowed names know it
+if [[ -z $domain && -f $root/homepage/compose.yml ]]; then
+  home=$(grep -o -E 'home\.[a-z0-9.-]+\.[a-z]{2,}' "$root/homepage/compose.yml" | head -1)
+  [[ -n $home ]] && domain=${home#home.}
+fi
+if [[ -n $domain ]]; then
+  row "Dashboard" "https://home.$domain"
+elif [[ -d $root/homepage ]]; then
+  row "Dashboard" "http://${lan:-localhost}:3000"
+fi
+
+# Backups
+if [[ ${BACKUP:-no} =~ ^(1|y|yes|true|on)$ ]]; then
+  if [[ -e $STATE/backup-last-success ]]; then
+    age=$(($(date +%s) - $(stat -c %Y "$STATE/backup-last-success")))
+    size=""
+    if [[ -r $STATE/backup-last.json ]]; then
+      bytes=$(sed -n 's/.*"bytes": *\([0-9]*\).*/\1/p' "$STATE/backup-last.json")
+      [[ -n $bytes ]] && size=" · $(numfmt --to=iec --suffix=B "$bytes" 2>/dev/null)"
+    fi
+    mark=$OK; ((age > 129600)) && mark=$WARN; ((age > 259200)) && mark=$BAD
+    line="$mark last OK $(ago "$age")$size"
+  else
+    line="$WARN none yet – the first runs tonight (or: sudo nebula backup run)"
+  fi
+  if [[ -e $STATE/alerts/backup-secondary ]]; then
+    line+=" · offsite copy $BAD failing"
+  elif [[ -n ${BACKUP_SECONDARY:-} ]]; then
+    line+=" · offsite copy $OK"
+  fi
+  [[ -e $STATE/alerts/backup-failed ]] && line="$BAD last backup FAILED – sudo nebula backup status"
+  row "Backups" "$line"
+fi
+
+printf '%s%s%s\n\n' "$GR" "  sudo nebula doctor · nebula help" "$Z"

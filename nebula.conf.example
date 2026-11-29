@@ -131,6 +131,9 @@ APP_EMAIL=""                       # login for Nginx Proxy Manager + Immich; Let
 # fills in Allowed Hosts, which newer versions require for that). Default: always log in.
 ARR_AUTH_LOCAL_BYPASS="no"
 
+# Status panel at SSH login (server, disk, NAS shares, apps, last backup, reboot needed)
+MOTD="yes"
+
 # ---- Homepage dashboard -----------------------------------------------------
 # Weather widget (Open-Meteo): the wizard looks the town up; or set the coordinates here.
 WEATHER_LABEL=""                   # e.g. Woodstock

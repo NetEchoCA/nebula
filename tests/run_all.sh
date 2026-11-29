@@ -14,6 +14,7 @@ run bash tests/test_guard.sh
 run bash tests/test_adopt.sh
 run bash tests/test_offsite.sh
 run bash tests/test_move_apps.sh
+run bash tests/test_motd.sh
 rm -f /tmp/nebula-test.$$
 ((rc)) && echo "SOME TESTS FAILED" || echo "ALL TESTS PASSED"
 exit $rc
