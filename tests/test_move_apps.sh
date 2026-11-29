@@ -43,4 +43,15 @@ check "second run: nothing to do" "$(grep -c "already in $NEW" <<<"$out2")" "1"
 out3="$(NEBULA_TEST=1 NEBULA_SRC="$PWD" NEBULA_CONF="$T/etc/nebula.conf" NEBULA_SECRETS="$T/etc/s.env" NEBULA_STATE="$T/state" \
   NEBULA_LOG=/dev/null ADOPT_WRAPPER_CONF="$T/etc/wrapper.conf" bash bin/nebula-move-apps --to "$T/my apps" --yes 2>&1)"
 check "a path with spaces is refused (dockermgr-web can't use it)" "$(grep -c "without spaces" <<<"$out3")" "1"
+echo "-- a server without nebula (only dockermgr-web), like stellar"
+OLD2="$T/home/netecho/docker" NEW2="$T/srv2/docker"
+mkdir -p "$OLD2/uptime-kuma/data"
+printf 'services:\n  kuma:\n    volumes:\n      - ./data:/app/data\n' >"$OLD2/uptime-kuma/compose.yml"
+printf 'MANAGED_USER=netecho\nDOCKER_ROOT=%s\n' "$OLD2" >"$T/etc/wrapper2.conf"
+out4="$(PATH="$T/bin:$PATH" NEBULA_TEST=1 NEBULA_SRC="$PWD" NEBULA_CONF="$T/etc/none.conf" NEBULA_SECRETS="$T/etc/s.env" \
+  NEBULA_STATE="$T/state" NEBULA_LOG=/dev/null ADOPT_WRAPPER_CONF="$T/etc/wrapper2.conf" bash bin/nebula-move-apps --to "$NEW2" --yes 2>&1)" \
+  || { echo "$out4"; fail=1; }
+check "moved without nebula settings" "$(ls "$NEW2")" "uptime-kuma"
+check "dockermgr-web updated" "$(grep '^DOCKER_ROOT=' "$T/etc/wrapper2.conf")" "DOCKER_ROOT=$NEW2"
+check "no nebula.conf created" "$(test -e "$T/etc/none.conf" && echo yes || echo no)" "no"
 exit $fail

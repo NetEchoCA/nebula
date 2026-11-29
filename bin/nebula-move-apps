@@ -16,7 +16,14 @@ NEBULA_SRC="${NEBULA_SRC:-/opt/nebula/src}"
 source "$NEBULA_SRC/lib/common.sh"
 TEST=${NEBULA_TEST:-0}                    # tests: no root, no owners/groups
 [[ $EUID -eq 0 || $TEST == 1 ]] || die "Run as root: sudo nebula move-apps"
-load_config
+# Also works on a server nebula didn't set up (only dockermgr-web): then just the folder,
+# the compose files and dockermgr-web change.
+STANDALONE=0
+if [[ -r $NEBULA_CONF ]]; then
+  load_config
+else
+  STANDALONE=1 ADOPTED=yes DOCKER_ROOT=""
+fi
 
 NEW=/srv/docker YES=0
 while (($#)); do
@@ -39,6 +46,7 @@ MANAGED=""
 OLD=""
 [[ -r $WRAPPER_CONF ]] && OLD="$(sed -nE 's#^DOCKER_ROOT=(/.*)$#\1#p' "$WRAPPER_CONF" | head -1)"
 OLD=${OLD:-$DOCKER_ROOT}
+[[ -n $OLD ]] || die "Can't tell where the apps are (no dockermgr-web or nebula settings)"
 [[ -n $(ls -A "/home/${ADMIN_USER:-x}/docker" 2>/dev/null) && ! -d $OLD ]] && OLD="/home/$ADMIN_USER/docker"
 OLD=$(readlink -f "$OLD" 2>/dev/null || echo "$OLD")
 LEGACY="${NEBULA_HOME:-/opt/nebula}/appdata"
@@ -146,8 +154,10 @@ if [[ -f $WRAPPER_CONF ]] && grep -q "^DOCKER_ROOT=" "$WRAPPER_CONF"; then
   [[ $TEST == 1 ]] || systemctl try-restart dockermgr-web.service 2>/dev/null || true
   ok "dockermgr-web now manages $NEW"
 fi
-conf_set DOCKER_ROOT "$NEW"
-ok "nebula.conf: DOCKER_ROOT=$NEW"
+if ((!STANDALONE)); then
+  conf_set DOCKER_ROOT "$NEW"
+  ok "nebula.conf: DOCKER_ROOT=$NEW"
+fi
 left="$(grep -rlsF -- "$OLD" /etc/systemd/system /etc/cron* /usr/local/sbin /usr/local/bin 2>/dev/null | grep -v '\.before-srv$' || true)"
 [[ -n $left ]] && warn "These still mention $OLD (the link keeps them working): $(tr '\n' ' ' <<<"$left")"
 
