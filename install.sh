@@ -22,7 +22,7 @@ source "$NEBULA_SRC/lib/wizard.sh"
 source "$NEBULA_SRC/lib/adopt.sh"
 
 ALL_STEPS=(base network users tailscale nas ups docker stack dockermgr backup)
-ADOPT_STEPS=(base nas ups dockermgr backup)
+ADOPT_STEPS=(base nas ups dockermgr dashboard backup)
 ONLY="" SKIP="" CONFIG_SRC="" RECONFIGURE=0 ADOPT=0 PRESET=""
 
 usage() { sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }

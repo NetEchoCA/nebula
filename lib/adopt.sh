@@ -67,7 +67,8 @@ ADOPT_VARS=(ADOPTED SERVER_HOSTNAME TIMEZONE ADMIN_USER SUDO_USERS DOCKER_ROOT
   NAS_HOST NAS_SHARES SMB_CREDENTIALS_FILE SMB_MOUNT_OPTS MEDIA_ROOT
   APPS TAILSCALE STATIC_IP DOCKERMGR_WEB OLD_WATCHDOG OLD_BACKUP_TIMER OLD_BACKUP_RETIRE_AFTER
   BACKUP BACKUP_SHARE BACKUP_PASSWORD BACKUP_OFFSITE BACKUP_SECONDARY NOTIFY_URL NOTIFY_TOKEN
-  UPS_MODE UPS_NAS_HOST UPS_NAS_TYPE UPS_NAME UPS_USER UPS_PASSWORD UPS_SHUTDOWN_AFTER)
+  UPS_MODE UPS_NAS_HOST UPS_NAS_TYPE UPS_NAME UPS_USER UPS_PASSWORD UPS_SHUTDOWN_AFTER
+  ADOPT_HOMEPAGE_REFRESH)
 
 wizard_adopt() {
   step "Adopt this server"
@@ -119,6 +120,16 @@ wizard_adopt() {
     done
     BACKUP_SECONDARY=$keep_secondary
     wizard_offsite
+  fi
+
+  # Its own Homepage dashboard, if it has one: nebula's background + readable icons
+  ADOPT_HOMEPAGE_REFRESH=no
+  if docker inspect homepage >/dev/null 2>&1; then
+    section "Dashboard"
+    info "This server has a Homepage dashboard. nebula can give it its nebula background and swap"
+    info "icons that are invisible on the dark theme; the rest of it stays as it is (backups are kept)."
+    ADOPT_HOMEPAGE_REFRESH=yes
+    ask_yn ADOPT_HOMEPAGE_REFRESH "Refresh the dashboard's look?"
   fi
 
   NOTIFY_URL=$keep_notify

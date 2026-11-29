@@ -340,6 +340,68 @@ class FakeGeo(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 
+class HomepageRefreshTests(EngineTest):
+    """An adopted server's own Homepage (set up like Sarah's and Abhay's)."""
+
+    def setup_homepage(self, with_images: bool) -> tuple[Path, Path]:
+        d = self.tmp / "home" / "friend" / "docker" / "homepage"
+        cfg = d / "config"
+        cfg.mkdir(parents=True)
+        (cfg / "settings.yaml").write_text("---\ntitle: Friend's Homelab\n\nbackground: {}\ncardBlur: sm\ntheme: dark\n"
+                                           "layout:\n  Media:\n    style: row\n    columns: 2\n")
+        (cfg / "services.yaml").write_text("- Admin:\n    - Docker Manager:\n        icon: docker.png\n"
+                                           "    - Cockpit:\n        icon: cockpit.png\n    - Plex:\n        icon: plex.png\n")
+        vols = [f"      - {cfg}:/app/config", "      - /var/run/docker.sock:/var/run/docker.sock:ro"]
+        mounts = [{"Source": str(cfg), "Destination": "/app/config"}]
+        if with_images:
+            vols.insert(1, f"      - {d}/images:/app/public/images")
+            mounts.append({"Source": str(d / "images"), "Destination": "/app/public/images"})
+        (d / "compose.yml").write_text("services:\n  homepage:\n    image: ghcr.io/gethomepage/homepage:latest\n"
+                                       "    volumes:\n" + "\n".join(vols) + "\n    restart: unless-stopped\n")
+        insp = self.tmp / "inspect.json"
+        insp.write_text(json.dumps({"Mounts": mounts, "Config": {"Labels": {
+            "com.docker.compose.project.config_files": str(d / "compose.yml"),
+            "com.docker.compose.project.working_dir": str(d)}}}))
+        return d, insp
+
+    def test_without_images_folder(self):                 # like Sarah's
+        d, insp = self.setup_homepage(with_images=False)
+        n = load_engine(self.tmp, NEBULA_HOMEPAGE_INSPECT=str(insp), NEBULA_NO_DOCKER="1")
+        n.cmd_homepage_refresh()
+        cfg = d / "config"
+        self.assertIn(f"- {d}/images:/app/public/images", (d / "compose.yml").read_text())
+        self.assertTrue((d / "images" / "nebula.jpg").exists())
+        st = (cfg / "settings.yaml").read_text()
+        self.assertIn("background:\n  image: /images/nebula.jpg", st)
+        self.assertEqual(st.count("cardBlur"), 1)
+        self.assertNotIn("background: {}", st)
+        self.assertIn("title: Friend's Homelab", st)              # the rest is kept
+        sv = (cfg / "services.yaml").read_text()
+        self.assertIn("icon: docker-engine.png", sv)
+        self.assertIn("cockpit-light.png", sv)
+        self.assertIn("icon: plex.png", sv)
+        for f in (cfg / "settings.yaml", cfg / "services.yaml", d / "compose.yml"):
+            self.assertTrue(f.with_name(f.name + ".before-nebula-bg").exists(), f)
+        before = {f: f.read_text() for f in (cfg / "settings.yaml", cfg / "services.yaml", d / "compose.yml")}
+        n.cmd_homepage_refresh()                                  # again: nothing changes
+        self.assertEqual({f: f.read_text() for f in before}, before)
+
+    def test_with_images_folder(self):                    # like Abhay's
+        d, insp = self.setup_homepage(with_images=True)
+        compose = (d / "compose.yml").read_text()
+        n = load_engine(self.tmp, NEBULA_HOMEPAGE_INSPECT=str(insp), NEBULA_NO_DOCKER="1")
+        n.cmd_homepage_refresh()
+        self.assertEqual((d / "compose.yml").read_text(), compose)          # no compose change
+        self.assertFalse((d / "compose.yml.before-nebula-bg").exists())
+        self.assertTrue((d / "images" / "nebula.jpg").exists())
+
+    def test_no_homepage(self):
+        insp = self.tmp / "none.json"
+        insp.write_text("{}")
+        n = load_engine(self.tmp, NEBULA_HOMEPAGE_INSPECT=str(insp), NEBULA_NO_DOCKER="1")
+        self.assertEqual(n.cmd_homepage_refresh(), 0)
+
+
 class GeocodeTests(EngineTest):
     def test_town_lookup(self):
         srv = HTTPServer(("127.0.0.1", 0), FakeGeo)

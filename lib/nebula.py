@@ -1930,6 +1930,113 @@ def cmd_homepage(restart: bool = True) -> None:
             docker("restart", "homepage")
 
 
+# --------------------------------------------------------------------------- adopted servers' Homepage
+# Icons that are dark and vanish on Homepage's dark theme, and what to show instead.
+DARK_ICONS = {
+    "docker.png": "docker-engine.png",
+    "docker": "docker-engine",
+    "cockpit.png": "https://cdn.jsdelivr.net/gh/selfhst/icons/png/cockpit-light.png",
+    "cockpit": "https://cdn.jsdelivr.net/gh/selfhst/icons/png/cockpit-light.png",
+}
+REFRESH_MARK = "before-nebula-bg"
+
+
+def _homepage_container() -> dict:
+    if env("NEBULA_HOMEPAGE_INSPECT"):                       # tests
+        return json.loads(Path(env("NEBULA_HOMEPAGE_INSPECT")).read_text())
+    return _inspect("homepage")
+
+
+def cmd_homepage_refresh() -> int:
+    """An adopted server's own Homepage: nebula's background (and a light card blur) and
+    icons that show up on the dark theme, keeping everything else as it is. Backups of the
+    changed files end in .before-nebula-bg. Safe to re-run."""
+    c = _homepage_container()
+    mounts = {m.get("Destination"): m.get("Source") for m in c.get("Mounts") or []}
+    if not mounts.get("/app/config"):
+        info("homepage: no Homepage container here – nothing to refresh")
+        return 0
+    cfg = Path(mounts["/app/config"])
+    labels = (c.get("Config") or {}).get("Labels") or {}
+    compose = Path((labels.get("com.docker.compose.project.config_files") or "").split(",")[0] or "/nonexistent")
+    st = cfg.stat()
+    own = (st.st_uid, st.st_gid)
+
+    def backup(p: Path) -> None:
+        b = p.with_name(f"{p.name}.{REFRESH_MARK}")
+        if p.exists() and not b.exists():
+            shutil.copy2(p, b)
+
+    recreate = restart = False
+    images = Path(mounts["/app/public/images"]) if mounts.get("/app/public/images") else None
+    bg = env("HOMEPAGE_BACKGROUND", "nebula")
+    if bg.lower() != "none":
+        if images is None:                     # give Homepage a folder it serves as /images
+            images = (cfg.parent if cfg.name == "config" else cfg) / "images"
+            text = compose.read_text() if compose.exists() else ""
+            already = re.search(r"(?m)^[ \t]*- *[\"']?([^\n:\"']+):/app/public/images", text)
+            if already:                        # added before, container not recreated yet
+                images = Path(already.group(1))
+                recreate = True
+                text = ""
+            m = None if already else re.search(r"(?m)^([ \t]*)- *[\"']?[^\n]*:/app/config[^\n]*$", text)
+            if already:
+                pass
+            elif not m:
+                warn(f"homepage: couldn't find its config volume in {compose} – background left out")
+                images = None
+            else:
+                backup(compose)
+                line = f"{m.group(1)}- {images}:/app/public/images"
+                compose.write_text(text[:m.end()] + "\n" + line + text[m.end():])
+                recreate = True
+        if images is not None:
+            images.mkdir(parents=True, exist_ok=True)
+            pic = images / "nebula.jpg"
+            shipped = SRC / "stack" / "homepage" / "nebula.jpg"
+            if bg == "nebula" and (not pic.exists() or pic.read_bytes() != shipped.read_bytes()):
+                shutil.copyfile(shipped, pic)
+                restart = True
+            if os.geteuid() == 0:
+                for p in (images, pic):
+                    if p.exists():
+                        os.chown(p, *own)
+            image = "/images/nebula.jpg" if bg == "nebula" else bg
+            s_path = cfg / "settings.yaml"
+            s = s_path.read_text() if s_path.exists() else ""
+            if f"image: {image}" not in s:
+                backup(s_path)
+                s = re.sub(r"(?m)^background:.*(\n[ \t]+.*)*\n?", "", s)
+                s = re.sub(r"(?m)^cardBlur:.*\n?", "", s)
+                s = s.rstrip("\n") + f"\n\n# nebula's background\nbackground:\n  image: {image}\n  brightness: 90\ncardBlur: sm\n"
+                s_path.write_text(s)
+                restart = True
+
+    svc = cfg / "services.yaml"
+    if svc.exists():
+        text = svc.read_text()
+        new = re.sub(r"(?m)^([ \t]*icon:[ \t]*)([\w.-]+)[ \t]*$",
+                     lambda m: m.group(1) + DARK_ICONS.get(m.group(2), m.group(2)), text)
+        if new != text:
+            backup(svc)
+            svc.write_text(new)
+            restart = True
+
+    if env("NEBULA_NO_DOCKER") == "1":
+        pass
+    elif recreate:
+        wd = labels.get("com.docker.compose.project.working_dir") or str(compose.parent)
+        subprocess.run(["docker", "compose", "--project-directory", wd, "-f", str(compose), "up", "-d"],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    elif restart:
+        docker("restart", "homepage")
+    if recreate or restart:
+        ok(f"homepage: nebula's background and readable icons (backups: *.{REFRESH_MARK})")
+    else:
+        ok("homepage: already up to date")
+    return 0
+
+
 # --------------------------------------------------------------------------- summary
 def cmd_summary() -> None:
     rows = []
@@ -2573,6 +2680,8 @@ def main(argv: list[str]) -> int:
         cmd_smb_shares(rest[0], rest[1] if len(rest) > 1 else "-")
     elif cmd == "smb-layout":
         cmd_smb_layout(rest[0], rest[1], rest[2] if len(rest) > 2 else "-")
+    elif cmd == "homepage-refresh":
+        rc = cmd_homepage_refresh()
     elif cmd == "geocode":
         cmd_geocode(" ".join(rest))
     elif cmd == "smb-layout-multi":
