@@ -109,7 +109,7 @@ step_tailscale() {
   routes="$(_ts_routes)"
   is_yes "${TS_EXIT_NODE:-no}" && exit_node=true
   is_yes "${TS_SSH:-no}" && ssh=true
-  name="${TS_HOSTNAME:-$(hostname -s)}"
+  name="${TS_HOSTNAME:-${SERVER_HOSTNAME:-$(hostname -s)}}"; name=${name,,}
 
   if [[ -n $routes || $exit_node == true ]]; then
     printf 'net.ipv4.ip_forward = 1\nnet.ipv6.conf.all.forwarding = 1\n' >/etc/sysctl.d/99-tailscale.conf

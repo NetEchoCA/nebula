@@ -22,18 +22,26 @@ using a key if one works and otherwise nova's SSH password typed once, then asks
 password on nova. Neither password is kept. The logins live on nova in a root-only file
 (`/mnt/Storage/backup/.nebula-offsite-logins`), never in this repo, which is public.
 
-**Normal way: the wizard does it.** The owner sits at the new server's wizard and, at
-"Second (offsite) copy", picks **2) on nova**. Near the end of the install, after Tailscale is up,
-the backup step runs `offsite.sh add <hostname>` on the server itself and saves the address in
-`BACKUP_SECONDARY`. It then checks that the server can reach nova on tcp:8000. Adopted servers
-(`--adopt`) get the same menu.
+**Normal way: the wizard does it.** The owner sits at the new server's wizard:
+1. **Tailscale comes right after the hostname.** The wizard asks whether the server will keep an
+   offsite copy on nova, joins the tailnet straight away, and shows a checklist for the admin console.
+   It re-checks each time the owner presses Enter, or carries on when they type `skip`:
+   - key expiry turned off (read from `tailscale status`)
+   - the subnet route approved, if one is advertised
+   - for an offsite copy on nova: the server can reach nova on tcp:22 (for setup only) and tcp:8000
+     (kept). Servers on the owner's own Tailscale account already can. For a server on a friend's
+     account, the owner adds to the ACL: `"<name>": "<its 100.x IP>"` in `"hosts"`, `"<name>"` in the
+     `src` of the grant `{"dst": ["nova", "192.168.1.2"], "ip": ["tcp:8000"]}`, and for now
+     `{"src": ["<name>"], "dst": ["nova"], "ip": ["tcp:22"]}`.
+2. **At "Second (offsite) copy" in the backups section**, the owner picks **2) on nova**. Because
+   Tailscale is already up, the wizard runs `offsite.sh add <hostname>` right there and keeps the
+   address in `BACKUP_SECONDARY`. The owner types nova's SSH password and its sudo password once
+   each. The wizard then reminds them to remove the temporary tcp:22 grant. Nothing else in the
+   ACL should be widened.
 
-Before that step, the server needs these in the Tailscale ACL:
-- **tcp:22 to nova**, for the setup only. Servers on the owner's own Tailscale account already have
-  it; for a server on a friend's account, the owner opens it temporarily and closes it afterwards.
-- **tcp:8000 to nova**, kept. Add `"<name>": "<its 100.x IP>"` to `"hosts"`, and add `"<name>"`
-  to the `src` of the grant `{"dst": ["nova", "192.168.1.2"], "ip": ["tcp:8000"]}`. The backup step
-  warns with the exact line if the server can't reach port 8000. Nothing else should be widened.
+`--adopt` asks the same offsite menu (Tailscale is left as it is, but the checklist still runs).
+If the wizard couldn't do it (Tailscale not up, `skip`), the backup step near the end of the install
+tries again.
 
 If the step couldn't finish (no keyboard, nova unreachable, wrong password), fix the cause and
 re-run just that step on the server: `sudo nebula deploy --only backup`.

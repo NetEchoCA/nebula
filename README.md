@@ -58,7 +58,7 @@ questions again.
 |---|---|
 | `base` | apt upgrade, base packages, hostname, timezone, unattended security upgrades, installs the `nebula` command |
 | `users` | creates the **stack admin** (`ADMIN_USER`, a name you choose during setup) and your personal admins (`SUDO_USERS`, e.g. `netecho`) with sudo + docker; optional SSH keys from GitHub |
-| `tailscale` | optional (`TAILSCALE=yes`): installs Tailscale, joins your tailnet (auth key or a login link), and can optionally make the server a **subnet router** so your LAN IPs work from anywhere ([docs/tailscale.md](docs/tailscale.md)). It's off by default, since only one machine per LAN needs it. The route can be approved automatically. It can also be an exit node and enable Tailscale SSH. |
+| `tailscale` | optional (`TAILSCALE=yes`): installs Tailscale, joins your tailnet (auth key or a login link) early in the wizard, then walks you through the admin console (key expiry, route approval, ACL lines) and checks each one, and can optionally make the server a **subnet router** so your LAN IPs work from anywhere ([docs/tailscale.md](docs/tailscale.md)). It's off by default, since only one machine per LAN needs it. The route can be approved automatically. It can also be an exit node and enable Tailscale SSH. |
 | `nas` | writes `~<admin>/.smbcredentials`, a managed block in `/etc/fstab`, **locks the mountpoints**, mounts the shares, creates the folder layout, installs the mount guard |
 | `docker` | Docker Engine + compose plugin from Docker's apt repo, log rotation |
 | `stack` | renders one folder per app in `DOCKER_ROOT` (`/home/<admin>/docker/<app>/compose.yml`, the layout dockermgr-web manages), pre-seeds app configs, pulls and starts the containers, wires the apps together, generates Homepage |
@@ -191,8 +191,9 @@ curl -fsSL https://nebula.netecho.ca/receive-backups.sh | sudo bash -s -- "<key>
 That command creates an SFTP-only account for the backups, with no shell. The receiving server doesn't
 need to be a nebula server.
 
-**Second copy on nova (rest-server).** Pick "on nova" at the wizard's offsite question. Near the end
-of the install, after Tailscale is up, nebula connects to nova from the new server. You type nova's SSH
+**Second copy on nova (rest-server).** Pick "on nova" at the wizard's offsite question. The wizard
+joins Tailscale early and checks the admin console with you (key expiry, routes, the ACL lines for nova),
+so by the backups section it can connect to nova from the new server right away. You type nova's SSH
 password (unless a key works) and its sudo password; neither is kept. It then gives the server its own
 dataset with a quota and a login that reaches only that server's backups, and saves the address. The
 server must be allowed to reach nova on tcp:22 for that step, and on tcp:8000 from then on. Re-run just

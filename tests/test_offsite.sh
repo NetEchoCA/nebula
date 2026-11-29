@@ -42,6 +42,28 @@ out="$(SERVER_HOSTNAME=alex-server backup_enroll_nova 2>&1)"; rc=$?
 check "not set up, says how to finish" "$rc|$(grep -c 'deploy --only backup' <<<"$out")" "1|1"
 check "config untouched" "$(cat "$NEBULA_CONF")" 'BACKUP_SECONDARY=""'
 
+echo "-- Tailscale admin-console checklist (fake tailscale)"
+mkdir -p "$T/bin"
+cat >"$T/bin/tailscale" <<'EOF'
+#!/bin/sh
+case "$1 $2" in
+  "status --json") printf '{"BackendState":"Running","Self":{"ID":"n1","KeyExpiry":"%s","PrimaryRoutes":[]}}\n' "${FAKE_EXPIRY:-}" ;;
+  "ip -4") echo 100.101.102.103 ;;
+esac
+EOF
+chmod +x "$T/bin/tailscale"
+PATH="$T/bin:$PATH"
+# shellcheck disable=SC2329  # replaces the real one, used by ts_checklist
+tcp_open() { [[ " ${FAKE_OPEN:-} " == *" $2 "* ]]; }
+cl() { SERVER_HOSTNAME=Alex-Server ts_checklist 2>&1 | tr -d '\033' ; }
+out="$(FAKE_EXPIRY=2027-05-01T00:00:00Z BACKUP_OFFSITE=nova BACKUP_SECONDARY="" FAKE_OPEN="" cl)"
+check "expiry on: asks to turn it off" "$(grep -q 'Still to do:.*turn off key expiry' <<<"$out" && echo yes)" "yes"
+check "nova not reachable: port 22 and 8000 listed" "$(grep -q 'Still to do:.*tcp:22 (for the setup).*tcp:8000' <<<"$out" && echo yes)" "yes"
+out="$(FAKE_EXPIRY="" BACKUP_OFFSITE=nova BACKUP_SECONDARY="rest:http://a:b@100.86.28.69:8000/alex-server/" FAKE_OPEN="8000" cl)"
+check "all done: one ok line" "$(grep -c 'all set for alex-server (100.101.102.103)' <<<"$out")" "1"
+out="$(FAKE_EXPIRY="" BACKUP_OFFSITE="" BACKUP_SECONDARY="" FAKE_OPEN="" cl)"
+check "no offsite copy: nova not checked" "$(grep -c 'all set' <<<"$out")" "1"
+
 echo "-- offsite.sh"
 bash offsite.sh >/dev/null 2>&1; check "no command: usage" "$?" "2"
 bash offsite.sh add >/dev/null 2>&1; check "add without a name: usage" "$?" "2"

@@ -267,8 +267,13 @@ wizard_offsite() {
         info "Keeping the copy on nova: $(mask_url "$BACKUP_SECONDARY")"
       else
         BACKUP_SECONDARY=""
-        info "Near the end, nebula connects to nova over Tailscale and makes $name's space and login there."
-        info "This server must be able to reach nova on tcp:22 then (Tailscale ACL) and on tcp:8000 afterwards."
+        if have_tty && ts_up; then
+          ts_checklist
+          nova_enroll || info "Not done yet – nebula tries again near the end of the install."
+        else
+          info "Near the end, nebula connects to nova over Tailscale and makes $name's space and login there."
+          info "This server must be able to reach nova on tcp:22 then (Tailscale ACL) and on tcp:8000 afterwards."
+        fi
       fi ;;
     3)
       BACKUP_OFFSITE=sftp
@@ -288,6 +293,122 @@ wizard_offsite() {
       ask_secret BACKUP_SECONDARY "restic repository address, e.g. rest:http://user:pass@host:8000/name/ (hidden)" ;;
     *) BACKUP_OFFSITE=none BACKUP_SECONDARY="" ;;
   esac
+}
+
+# ---- Tailscale ----------------------------------------------------------------------
+# Asked early and joined right away, so the admin console (key expiry, routes, ACLs) is
+# finished, and checked, before the rest of the setup.
+wizard_tailscale() {
+  tprintf '\n%s-- Tailscale --%s\n' "$C_BOLD" "$C_RESET"
+  ask_yn TAILSCALE "Join this server to your Tailscale network?"
+  [[ $TAILSCALE == yes ]] || return 0
+  ask_secret TS_AUTHKEY "Tailscale auth key (blank = open a login link now)"
+  local lan; derive_config
+  lan="$(python3 -c 'import ipaddress,sys; print(ipaddress.ip_interface(sys.argv[1]).network)' "$HOST_CIDR" 2>/dev/null || true)"
+  local share=no
+  [[ -n $TS_ADVERTISE_ROUTES ]] && share=yes
+  info "Only one machine needs to advertise a LAN. Say no if another server (e.g. nova) already does."
+  ask_yn share "Make this server a subnet router for your LAN${lan:+ ($lan)}?"
+  if [[ $share == yes ]]; then
+    [[ -n $TS_ADVERTISE_ROUTES ]] || TS_ADVERTISE_ROUTES=auto
+    ask TS_ADVERTISE_ROUTES "Subnets to advertise (auto = $lan, or CIDRs comma separated)"
+  else
+    TS_ADVERTISE_ROUTES=""
+  fi
+  if [[ -n $TS_ADVERTISE_ROUTES ]]; then
+    ask_secret TS_API_KEY "Tailscale API access token to approve the route automatically (blank = approve in admin console)"
+  fi
+  ask_yn TS_SSH "Enable Tailscale SSH?"
+  local nova=yes
+  [[ -f $NEBULA_CONF && ${BACKUP_OFFSITE:-} != nova ]] && nova=no
+  ask_yn nova "Will this server keep an offsite copy of its backups on nova?"
+  if [[ $nova == yes ]]; then BACKUP_OFFSITE=nova
+  elif [[ ${BACKUP_OFFSITE:-} == nova ]]; then BACKUP_OFFSITE="" BACKUP_SECONDARY=""; fi
+
+  have_tty || return 0     # unattended: the tailscale step joins later
+  info "Joining Tailscale now, so the admin console can be finished before the rest of the setup."
+  ts_load
+  step_tailscale || true
+  if ts_up; then ts_checklist; else warn "Not on Tailscale yet – the install tries again later"; fi
+  return 0
+}
+
+ts_load() { declare -F step_tailscale >/dev/null || source "$NEBULA_SRC/lib/steps/tailscale.sh"; }
+ts_up() { command -v tailscale >/dev/null 2>&1 && ts_load && _ts_running; }
+tcp_open() { timeout 5 bash -c ": </dev/tcp/$1/$2" 2>/dev/null; }
+
+# What this server needs in the Tailscale admin console, checked live until it's done
+# (or skipped): key expiry off, the subnet route approved, and with an offsite copy on
+# nova, the ACL letting it reach nova (port 8000 for good, port 22 while it's set up).
+ts_checklist() {
+  local name=${SERVER_HOSTNAME:-$(hostname -s)} ip routes nova=${NOVA_PUBLIC:-100.86.28.69:8000} ans shown=0
+  name=${name,,}
+  local nova_ip=${nova%%:*} nova_port=${nova##*:}
+  ts_load
+  routes="$(_ts_routes 2>/dev/null || true)"
+  ip="$(tailscale ip -4 2>/dev/null | head -1)"
+  while true; do
+    local todo=()
+    [[ -z "$(_ts_self KeyExpiry)" ]] || todo+=("turn off key expiry")
+    if [[ -n $routes ]] && [[ ",$(_ts_self PrimaryRoutes)," != *",${routes%%,*},"* ]]; then todo+=("approve the route $routes"); fi
+    if [[ ${BACKUP_OFFSITE:-} == nova ]]; then
+      [[ -n ${BACKUP_SECONDARY:-} ]] || tcp_open "$nova_ip" 22 || todo+=("let it reach nova on tcp:22 (for the setup)")
+      tcp_open "$nova_ip" "$nova_port" || todo+=("let it reach nova on tcp:$nova_port")
+    fi
+    if ((${#todo[@]} == 0)); then ok "Tailscale admin console: all set for $name (${ip:-?})"; return 0; fi
+    ((shown)) || ts_checklist_help "$name" "$ip" "$routes" "$nova_ip" "$nova_port"
+    shown=1
+    tprintf '  %sStill to do:%s %s\n' "$C_YELLOW" "$C_RESET" "$(printf '%s; ' "${todo[@]}" | sed 's/; $//')"
+    have_tty || { warn "Tailscale admin console still needs: ${todo[*]}"; return 0; }
+    ans=""; ask ans "Press Enter to check again once that's done (or type skip)" ""
+    if [[ ${ans,,} == skip ]]; then
+      warn "Tailscale admin console not finished (${todo[*]}) – carrying on"; return 0
+    fi
+  done
+}
+
+ts_checklist_help() {   # NAME IP ROUTES NOVA_IP NOVA_PORT
+  local b=$C_BOLD r=$C_RESET c=$C_CYAN
+  {
+    printf '\n  %sIn the Tailscale admin console%s  %shttps://login.tailscale.com/admin%s\n' "$b" "$r" "$c" "$r"
+    printf '  - Machines > %s (%s) > ... > %sDisable key expiry%s, so the server never drops off the tailnet.\n' "$1" "${2:-?}" "$b" "$r"
+    [[ -n $3 ]] && printf '  - Machines > %s > ... > Edit route settings > turn on %s%s%s.\n' "$1" "$b" "$3" "$r"
+    if [[ ${BACKUP_OFFSITE:-} == nova ]]; then
+      printf '  - Access controls, for the offsite copy on nova. Signed in with your own account? Your own\n'
+      printf '    grant already covers this, so skip it. Otherwise:\n'
+      printf '      in "hosts" add:         %s"%s": "%s",%s\n' "$b" "$1" "${2:-<its 100.x IP>}" "$r"
+      printf '      in the grant with "dst": ["nova", "192.168.1.2"], "ip": ["tcp:%s"], add %s"%s"%s to "src"\n' "$5" "$b" "$1" "$r"
+      [[ -n ${BACKUP_SECONDARY:-} ]] || {
+        printf '      and for this setup only (remove it afterwards), add the grant:\n'
+        printf '        %s{"src": ["%s"], "dst": ["nova"], "ip": ["tcp:22"]}%s\n' "$b" "$1" "$r"
+      }
+    fi
+    printf '\n'
+  } >/dev/tty 2>/dev/null || true
+}
+
+# Make this server's offsite space and login on nova (offsite.sh, over Tailscale) and put
+# the address in BACKUP_SECONDARY. nova's SSH password (unless a key works) and sudo
+# password are typed here and not kept.
+nova_enroll() {
+  local name=${SERVER_HOSTNAME:-$(hostname -s)} f public=${NOVA_PUBLIC:-100.86.28.69:8000}
+  name=${name,,}
+  have_tty || return 1
+  command -v ssh >/dev/null 2>&1 || apt_install openssh-client
+  info "Setting up $name's offsite space on nova: nova's SSH password (unless a key works), then its sudo password. Neither is saved."
+  f="$(mktemp)"
+  if ! OFFSITE_URL_FILE=$f NOVA_PUBLIC=$public bash "$NEBULA_SRC/offsite.sh" add "$name"; then rm -f "$f"; return 1; fi
+  BACKUP_SECONDARY="$(head -1 "$f")"; rm -f "$f"
+  [[ $BACKUP_SECONDARY == rest:* ]] || { BACKUP_SECONDARY=""; return 1; }
+  ok "Offsite copy on nova: $(mask_url "$BACKUP_SECONDARY")"
+  if tcp_open "${public%%:*}" "${public##*:}"; then
+    ok "nova's backup server is reachable from here"
+  else
+    local ip; ip="$(tailscale ip -4 2>/dev/null | head -1 || true)"
+    warn "This server can't reach nova's backup server ($public) yet. In the Tailscale ACL: add \"$name\": \"${ip:-<its 100.x IP>}\" to \"hosts\" and \"$name\" to the src of nova's tcp:8000 grant. The nightly copy works once that's in."
+  fi
+  info "If you opened tcp:22 to nova in the Tailscale ACL for this, take it out again now."
+  return 0
 }
 
 wizard_ups() {
@@ -464,6 +585,9 @@ run_wizard() {
   printf '\n%s-- Server --%s\n' "$C_BOLD" "$C_RESET" >/dev/tty
   ask SERVER_HOSTNAME "Hostname"
   ask TIMEZONE "Timezone (e.g. America/Toronto)"
+  SERVER_HOSTNAME=${SERVER_HOSTNAME%%.*}
+
+  wizard_tailscale
 
   local net_if net_cur net_gw
   net_if="$(ip -4 route show default 2>/dev/null | awk '{for(i=1;i<NF;i++) if($i=="dev"){print $(i+1); exit}}')"
@@ -602,28 +726,6 @@ run_wizard() {
         ask APP_EMAIL "Email for Let's Encrypt expiry notices (also the NPM login)"
       done
     fi
-  fi
-
-  printf '\n%s-- Tailscale --%s\n' "$C_BOLD" "$C_RESET" >/dev/tty
-  ask_yn TAILSCALE "Join this server to your Tailscale network?"
-  if [[ $TAILSCALE == yes ]]; then
-    ask_secret TS_AUTHKEY "Tailscale auth key (blank = click a login link during install)"
-    local lan; derive_config
-    lan="$(python3 -c 'import ipaddress,sys; print(ipaddress.ip_interface(sys.argv[1]).network)' "$HOST_CIDR" 2>/dev/null || true)"
-    local share=no
-    [[ -n $TS_ADVERTISE_ROUTES ]] && share=yes
-    info "Only one machine needs to advertise a LAN. Say no if another server (e.g. nova) already does."
-    ask_yn share "Make this server a subnet router for your LAN${lan:+ ($lan)}?"
-    if [[ $share == yes ]]; then
-      [[ -n $TS_ADVERTISE_ROUTES ]] || TS_ADVERTISE_ROUTES=auto
-      ask TS_ADVERTISE_ROUTES "Subnets to advertise (auto = $lan, or CIDRs comma separated)"
-    else
-      TS_ADVERTISE_ROUTES=""
-    fi
-    if [[ -n $TS_ADVERTISE_ROUTES ]]; then
-      ask_secret TS_API_KEY "Tailscale API access token to approve the route automatically (blank = approve in admin console)"
-    fi
-    ask_yn TS_SSH "Enable Tailscale SSH?"
   fi
 
   wizard_ups
