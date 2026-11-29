@@ -1608,27 +1608,64 @@ def tailscale_ip() -> str:
     return r.stdout.split()[0] if r.returncode == 0 and r.stdout.split() else ""
 
 
+def tailnet_routes() -> list[str]:
+    """Subnets reachable over the tailnet right now (this server's and every peer's active routes)."""
+    if env("NEBULA_TS_ROUTES") or env("NEBULA_TAILSCALE_IP"):       # tests
+        return [r for r in env("NEBULA_TS_ROUTES").split(",") if r]
+    if not shutil.which("tailscale"):
+        return []
+    r = subprocess.run(["tailscale", "status", "--json"], capture_output=True, text=True)
+    try:
+        st = json.loads(r.stdout)
+    except ValueError:
+        return []
+    nodes = [st.get("Self") or {}] + list((st.get("Peer") or {}).values())
+    return [route for n in nodes for route in (n.get("PrimaryRoutes") or [])]
+
+
+def lan_on_tailnet() -> bool | None:
+    """Is this server's LAN reachable over the tailnet (some node routes it)? None = can't tell."""
+    try:
+        lan = ipaddress.ip_interface(env("HOST_CIDR")).network
+    except ValueError:
+        return None
+    for route in tailnet_routes():
+        try:
+            if lan.subnet_of(ipaddress.ip_network(route, strict=False)):
+                return True
+        except (ValueError, TypeError):
+            continue
+    return False
+
+
 def dns_target() -> tuple[str, str]:
     """(ip, why) for the *.DOMAIN record.
 
-    auto: Tailscale on and this server advertises the LAN -> LAN IP (reachable at home and,
-    through the subnet route, from the tailnet); Tailscale on without subnet routing ->
-    the Tailscale IP; no Tailscale -> LAN IP. CLOUDFLARE_DNS_TARGET=lan|tailscale|<ip> overrides."""
+    auto (default): the LAN IP – the addresses work at home for every device, Tailscale or
+    not, and away from home over Tailscale as long as something routes this LAN (this
+    server's subnet router option, or e.g. nova at home). CLOUDFLARE_DNS_TARGET=tailscale
+    uses the server's Tailscale IP instead (tailnet devices only), or give an IP."""
     lan = env("HOST_IP")
     mode = env("CLOUDFLARE_DNS_TARGET", "auto").strip().lower()
     if mode not in ("auto", "lan", "tailscale"):
         return mode, "set by CLOUDFLARE_DNS_TARGET"
-    if mode == "lan":
-        return lan, "LAN IP (CLOUDFLARE_DNS_TARGET=lan)"
-    ts_wanted = mode == "tailscale" or (truthy(env("TAILSCALE", "no")) and not env("TS_ADVERTISE_ROUTES"))
-    if not ts_wanted:
-        why = "LAN IP – this server advertises the LAN over Tailscale" if truthy(env("TAILSCALE", "no")) else "LAN IP"
-        return lan, why
-    ts = tailscale_ip()
-    if ts:
-        return ts, "Tailscale IP – reachable from devices on your tailnet"
-    warn("cloudflare: wanted the Tailscale IP but Tailscale isn't connected – using the LAN IP for now (re-run after `tailscale up`)")
-    return lan, "LAN IP (Tailscale not connected)"
+    if mode == "tailscale":
+        ts = tailscale_ip()
+        if ts:
+            return ts, "Tailscale IP (CLOUDFLARE_DNS_TARGET=tailscale) – tailnet devices only"
+        warn("cloudflare: wanted the Tailscale IP but Tailscale isn't connected – using the LAN IP for now (re-run after `tailscale up`)")
+        return lan, "LAN IP (Tailscale not connected)"
+    why = "LAN IP – works at home for every device"
+    if truthy(env("TAILSCALE", "no")):
+        routed = lan_on_tailnet()
+        if routed:
+            why += ", and away from home over Tailscale"
+        elif routed is False:
+            why += "; away from home only once a device routes this LAN over Tailscale"
+            warn(f"cloudflare: no device on your tailnet routes this server's LAN ({env('HOST_CIDR')}), so its "
+                 "web addresses only work at home – turn on this server's subnet router option "
+                 "(TS_ADVERTISE_ROUTES=auto, then approve the route) to reach them over Tailscale too")
+    return lan, why
 
 
 def cloudflare_dns_record(domain: str, ip: str) -> bool:
@@ -1711,7 +1748,19 @@ def wire_npm() -> None:
     if cert_id:
         S.set("NPM_CERT_ID", str(cert_id))
     _, hosts = http("GET", base + "/nginx/proxy-hosts", headers=hdr)
-    have = {d for h in (hosts or []) for d in h.get("domain_names", [])} if isinstance(hosts, list) else set()
+    hosts = hosts if isinstance(hosts, list) else []
+    have = {d for h in hosts for d in h.get("domain_names", [])}
+    if cert_id:              # addresses made before there was a certificate: switch them to HTTPS
+        for h in hosts:
+            names = h.get("domain_names") or []
+            if h.get("certificate_id") or not any(n.endswith("." + domain) for n in names):
+                continue
+            st, _ = http("PUT", f"{base}/nginx/proxy-hosts/{h['id']}", headers=hdr, json_body={
+                "certificate_id": cert_id, "ssl_forced": True, "http2_support": True})
+            if st in (200, 201):
+                ok(f"npm: {names[0]} now uses HTTPS")
+            else:
+                warn(f"npm: couldn't add the certificate to {names[0]} ({st})")
     for sub, target, port in proxy_targets():
         fqdn = f"{sub}.{domain}"
         if fqdn in have:

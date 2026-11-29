@@ -191,9 +191,10 @@ DOMAIN=""                          # blank = SERVER_LABEL.BASE_DOMAIN; set to us
 # "Edit zone DNS" template, Zone Resources: Include → Specific zone → netecho.ca).
 CLOUDFLARE_DNS_API_TOKEN=""
 CLOUDFLARE_CREATE_DNS="yes"        # create/update the *.DOMAIN record (DNS only)
-# Where that record points. auto: Tailscale on + this server advertises the LAN
-# (TS_ADVERTISE_ROUTES) -> LAN IP; Tailscale on without subnet routing -> the
-# server's Tailscale IP (100.x); no Tailscale -> LAN IP. Or: lan | tailscale | <an IP>
+# Where that record points. auto (= lan): the server's LAN IP, so the addresses work at
+# home for every device; away from home they work over Tailscale when something routes
+# this LAN (the subnet router option, or nova at home). tailscale: the server's 100.x IP
+# (tailnet devices only). Or a fixed IP.
 CLOUDFLARE_DNS_TARGET="auto"
 NPM_CREATE_PROXY_HOSTS="yes"
 # Nginx Proxy Manager admin login (http://<server>:81). Blank = APP_EMAIL / APP_PASSWORD.

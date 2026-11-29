@@ -19,17 +19,23 @@ server that sits on a LAN nothing else advertises. Setting it back to blank and 
 
 ## Web addresses (`*.<name>.netecho.ca`) and Tailscale
 
-When nebula creates the Cloudflare record for `home.<name>.netecho.ca` and the other app addresses, the
-record's address follows these settings:
+The Cloudflare record for `home.<name>.netecho.ca` and the other app addresses points at the
+server's **LAN IP**:
 
-| Setup on this server | Record points at | Who can open the addresses |
-|---|---|---|
-| Tailscale **with** subnet routing (`TS_ADVERTISE_ROUTES`) | LAN IP | LAN devices, plus tailnet devices through this server's route |
-| Tailscale **without** subnet routing | Tailscale IP (100.x) | Devices on your tailnet only. A LAN device without Tailscale can't open them. |
-| No Tailscale | LAN IP | LAN devices |
+| Where you are | Works? |
+|---|---|
+| At home, any device (no Tailscale needed) | ✓ |
+| Away, on Tailscale, and some device routes that LAN (this server's subnet router option, or nova at home) | ✓ |
+| Away, on Tailscale, and nothing routes that LAN | ✗ – nebula warns about this |
 
-To override this, set `CLOUDFLARE_DNS_TARGET=lan`, `tailscale`, or a fixed IP. Re-running
+So on a friend's server, turn on the subnet router option for their LAN (and approve the route);
+at home nova already routes the LAN. `CLOUDFLARE_DNS_TARGET=tailscale` points the record at the
+server's Tailscale IP instead (tailnet devices only), or give a fixed IP. Re-running
 `nebula deploy` updates the record if the result changes.
+
+Some routers block public names that point at private addresses ("DNS rebinding protection",
+on by default in OPNsense). If `home.<name>.netecho.ca` doesn't resolve at home, allow the domain
+there; `nebula doctor` points this out.
 
 ## 1. Get the route approved
 

@@ -599,11 +599,22 @@ class FakeNPM(BaseHTTPRequestHandler):
             if (b["identity"], b["secret"]) == (u["email"], u["password"]):
                 return self._send(200, {"token": "tok"})
             return self._send(401, {"error": "bad"})
+        if self.path == "/api/nginx/proxy-hosts" and self._authed():
+            hosts = self.state.setdefault("hosts", [])
+            b["id"] = len(hosts) + 1
+            hosts.append(b)
+            return self._send(201, b)
         self._send(404, {})
 
     def do_GET(self):
+        if self.path == "/api/":
+            return self._send(200, {"status": "OK"})
         if self.path == "/api/users/me" and self._authed():
             return self._send(200, {"id": 1, "name": "Admin", "nickname": "Admin", "email": self.state["user"]["email"]})
+        if self.path == "/api/nginx/certificates" and self._authed():
+            return self._send(200, self.state.get("certs", []))
+        if self.path == "/api/nginx/proxy-hosts" and self._authed():
+            return self._send(200, self.state.get("hosts", []))
         self._send(404, {})
 
     def do_PUT(self):
@@ -614,6 +625,10 @@ class FakeNPM(BaseHTTPRequestHandler):
         if self.path == "/api/users/1":
             u["email"] = b["email"]
             return self._send(200, b)
+        if self.path.startswith("/api/nginx/proxy-hosts/"):
+            h = next(x for x in self.state["hosts"] if x["id"] == int(self.path.rsplit("/", 1)[1]))
+            h.update(b)
+            return self._send(200, h)
         if self.path == "/api/users/1/auth":
             if b["current"] != u["password"]:
                 return self._send(400, {"error": "wrong current"})
@@ -805,7 +820,7 @@ class DnsTargetTests(EngineTest):
         cases = [
             (dict(TAILSCALE="no"), "192.168.1.50"),
             (dict(TAILSCALE="yes", TS_ADVERTISE_ROUTES="auto"), "192.168.1.50"),
-            (dict(TAILSCALE="yes", TS_ADVERTISE_ROUTES=""), "100.101.102.103"),
+            (dict(TAILSCALE="yes", TS_ADVERTISE_ROUTES=""), "192.168.1.50"),          # LAN by default
             (dict(TAILSCALE="yes", TS_ADVERTISE_ROUTES="", CLOUDFLARE_DNS_TARGET="lan"), "192.168.1.50"),
             (dict(TAILSCALE="no", CLOUDFLARE_DNS_TARGET="tailscale"), "100.101.102.103"),
             (dict(CLOUDFLARE_DNS_TARGET="10.0.0.9"), "10.0.0.9"),
@@ -815,10 +830,23 @@ class DnsTargetTests(EngineTest):
             self.assertEqual(n.dns_target()[0], want, kw)
 
     def test_tailscale_down_falls_back_to_lan(self):
-        n = load_engine(self.tmp, TAILSCALE="yes", TS_ADVERTISE_ROUTES="", NEBULA_TAILSCALE_IP="")
+        n = load_engine(self.tmp, CLOUDFLARE_DNS_TARGET="tailscale", NEBULA_TAILSCALE_IP="")
         n.tailscale_ip = lambda: ""
         self.assertEqual(n.dns_target()[0], "192.168.1.50")
         self.assertTrue(n.WARNINGS)
+
+    def test_warns_when_nothing_routes_the_lan(self):
+        n = load_engine(self.tmp, TAILSCALE="yes", NEBULA_TAILSCALE_IP="100.101.102.103",
+                        NEBULA_TS_ROUTES="192.168.20.0/24")
+        ip, why = n.dns_target()
+        self.assertEqual(ip, "192.168.1.50")
+        self.assertIn("only once a device routes this LAN", why)
+        self.assertTrue(any("only work at home" in w for w in n.WARNINGS))
+        n = load_engine(self.tmp, TAILSCALE="yes", NEBULA_TAILSCALE_IP="100.101.102.103",
+                        NEBULA_TS_ROUTES="192.168.20.0/24,192.168.1.0/24")       # e.g. nova routes it
+        ip, why = n.dns_target()
+        self.assertIn("away from home over Tailscale", why)
+        self.assertEqual(n.WARNINGS, [])
 
 
 class FakeSeerr(BaseHTTPRequestHandler):
@@ -1108,6 +1136,29 @@ class WireTests(EngineTest):
             self.assertEqual(FakeNPM.state["user"]["password"], "second-pass")
             self.assertEqual(n.S.get("NPM_LOGIN_PASSWORD"), "second-pass")
             self.assertEqual(n.WARNINGS, [])
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_npm_https_for_every_address(self):
+        srv = HTTPServer(("127.0.0.1", 0), FakeNPM)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            FakeNPM.state = {"user": {"email": "me@example.com", "password": "s3cret-Pass"},
+                             "certs": [{"id": 7, "domain_names": ["*.nova.example.com", "nova.example.com"]}],
+                             # made by an earlier run without a certificate
+                             "hosts": [{"id": 1, "domain_names": ["home.nova.example.com"], "certificate_id": 0,
+                                        "ssl_forced": False},
+                                       {"id": 2, "domain_names": ["other.elsewhere.com"], "certificate_id": 0}]}
+            n = load_engine(self.tmp, APPS="homepage npm sonarr", DOMAIN="nova.example.com",
+                            CLOUDFLARE_DNS_API_TOKEN="cf-tok", CLOUDFLARE_CREATE_DNS="no")
+            n.cmd_secrets()
+            n.CATALOG["npm"]["port"] = srv.server_address[1]
+            n.wire_npm()
+            hosts = {h["domain_names"][0]: h for h in FakeNPM.state["hosts"]}
+            self.assertEqual((hosts["home.nova.example.com"]["certificate_id"], hosts["home.nova.example.com"]["ssl_forced"]), (7, True))
+            self.assertEqual(hosts["other.elsewhere.com"]["certificate_id"], 0)        # not ours: left alone
+            self.assertEqual((hosts["sonarr.nova.example.com"]["certificate_id"], hosts["sonarr.nova.example.com"]["ssl_forced"]), (7, True))
         finally:
             srv.shutdown()
             srv.server_close()
