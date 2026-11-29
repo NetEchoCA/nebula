@@ -127,8 +127,9 @@ APP_USERNAME="admin"
 APP_PASSWORD=""                    # blank = generate one (see `nebula secrets`). Avoid single quotes.
 APP_EMAIL=""                       # login for Nginx Proxy Manager + Immich; Let's Encrypt contact
 
-# Sonarr/Radarr/Lidarr/Prowlarr: skip the login page on your LAN.
-ARR_AUTH_LOCAL_BYPASS="yes"
+# Sonarr/Radarr/Lidarr/Prowlarr: "yes" skips the login page on your LAN (nebula then also
+# fills in Allowed Hosts, which newer versions require for that). Default: always log in.
+ARR_AUTH_LOCAL_BYPASS="no"
 
 # ---- qBittorrent VPN (gluetun sidecar) --------------------------------------
 QBIT_VPN="no"                      # "yes" = route qBittorrent through gluetun

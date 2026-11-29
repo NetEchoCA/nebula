@@ -64,6 +64,9 @@ wait_container() {
   return 1
 }
 ds_exists() { zfs list -H -o name "$1" >/dev/null 2>&1; }
+can_write() {   # CONTAINER NAME – can rest-server (as itself) write into /data/NAME?
+  docker exec "$1" sh -c "f=/data/$2/.nebula-check-\$\$; touch \"\$f\" && rm -f \"\$f\"" >/dev/null 2>&1
+}
 login_of() { [[ -f $LOGINS ]] && sed -n "s/^$1=//p" "$LOGINS" | head -1; return 0; }
 in_htpasswd() { [[ -f $HTPASSWD ]] && grep -q "^$1:" "$HTPASSWD"; }
 http_code() { curl -s -o /dev/null -m 10 -w '%{http_code}' -u "$1:$2" "http://127.0.0.1:8000/$3/config" || true; }
@@ -148,6 +151,16 @@ cmd_add() {
     else pass=$(openssl rand -hex 24)
     fi
   fi
+  # The backup server only sees datasets that existed when it started: a new one is an
+  # empty, root-owned folder inside its container until it restarts.
+  if ! can_write "$c" "$name"; then
+    say "Restarting the backup server so it sees $DS/$name..."
+    midclt call -j app.stop "$APP" >/dev/null 2>&1 || true
+    midclt call -j app.start "$APP" >/dev/null
+    c=$(wait_container) || die "The backup app $APP didn't come back – check Apps in the TrueNAS UI"
+    can_write "$c" "$name" || die "The backup server can't write to $DS/$name – check that dataset's permissions (owner 568)"
+  fi
+  say "The backup server can write to $DS/$name"
   if login_ok "$name" "$pass"; then
     say "Login $name already works"
   else

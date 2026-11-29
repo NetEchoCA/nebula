@@ -518,7 +518,16 @@ ARR_BRANCH = {"sonarr": "main", "radarr": "master", "lidarr": "master", "prowlar
 
 
 def arr_auth_required() -> str:
-    return "DisabledForLocalAddresses" if truthy(env("ARR_AUTH_LOCAL_BYPASS", "yes")) else "Enabled"
+    return "DisabledForLocalAddresses" if truthy(env("ARR_AUTH_LOCAL_BYPASS", "no")) else "Enabled"
+
+
+def arr_allowed_hosts(app: str) -> str:
+    """Host names the app answers to. Needed by newer *arr versions when the login is
+    skipped on the LAN (ARR_AUTH_LOCAL_BYPASS=yes)."""
+    names = [app, "localhost", "127.0.0.1", env("HOST_IP"), env("HOST_NAME"), env("HOST_FQDN")]
+    if env("DOMAIN"):
+        names.append(f"{CATALOG[app]['sub']}.{env('DOMAIN')}")
+    return ",".join(dict.fromkeys(n for n in names if n))
 
 
 def preseed_arr(app: str) -> None:
@@ -602,7 +611,7 @@ script = Default
 dir = {c}
 newzbin = ""
 priority = -100
-""" for i, c in enumerate(["tv", "movies", "music"], start=1))
+""" for i, c in enumerate(["tv", "movies", "music", "prowlarr"], start=1))
     server = ""
     if env("USENET_HOST"):
         h = env("USENET_HOST")
@@ -748,12 +757,15 @@ class Arr:
         st, host = self.call("GET", "/config/host")
         if st != 200 or not isinstance(host, dict):
             return warn(f"{self.app}: could not read host config ({st})")
-        want_req = "disabledForLocalAddresses" if truthy(env("ARR_AUTH_LOCAL_BYPASS", "yes")) else "enabled"
+        bypass = truthy(env("ARR_AUTH_LOCAL_BYPASS", "no"))
+        want_req = "disabledForLocalAddresses" if bypass else "enabled"
         if (host.get("username") == app_user() and str(host.get("authenticationMethod")).lower() == "forms"
                 and host.get("authenticationRequired") == want_req):
             return
         host.update(authenticationMethod="forms", authenticationRequired=want_req,
                     username=app_user(), password=app_password(), passwordConfirmation=app_password())
+        if bypass and not host.get("allowedHosts"):
+            host["allowedHosts"] = arr_allowed_hosts(self.app)
         st, body = self.call("PUT", f"/config/host/{host.get('id', 1)}", host)
         if st in (200, 202):
             ok(f"{self.app}: login set ({app_user()})")
@@ -895,6 +907,11 @@ def wire_prowlarr_indexers(a: "Arr") -> None:
 
 
 # --------------------------------------------------------------------------- qBittorrent / SABnzbd
+def qbit_login_ok(st: int, body) -> bool:
+    """qBittorrent 4.x answers a good login with 200 "Ok.", 5.x with 204 and no body."""
+    return (st == 200 and str(body).strip() == "Ok.") or st == 204
+
+
 def wire_qbit() -> None:
     base = local_url("qbittorrent")
     if not wait_for(base + "/api/v2/app/version", accept=(200, 401, 403), what="qbittorrent"):
@@ -903,7 +920,7 @@ def wire_qbit() -> None:
     hdr = {"Referer": base, "Origin": base}
     st, body = http("POST", base + "/api/v2/auth/login", form={"username": app_user(), "password": app_password()},
                     headers=hdr, opener=opener)
-    if st != 200 or str(body).strip() != "Ok.":
+    if not qbit_login_ok(st, body):
         return warn(f"qbittorrent: login failed ({st} {str(body)[:60]}) – was the config created before nebula?")
     dl = env("DL_TORRENTS", "torrents")
     _, cats = http("GET", base + "/api/v2/torrents/categories", headers=hdr, opener=opener)
@@ -917,9 +934,18 @@ def wire_qbit() -> None:
 
 
 def wire_sab() -> None:
-    url = f"{local_url('sabnzbd')}/api?mode=version&output=json&apikey={S.get('SABNZBD_API_KEY')}"
+    key = S.get("SABNZBD_API_KEY")
+    url = f"{local_url('sabnzbd')}/api?mode=version&output=json&apikey={key}"
     if wait_for(url, what="sabnzbd"):
         ok("sabnzbd: API key verified")
+        # the categories the apps send downloads with (also on a SABnzbd set up before nebula)
+        _, have = http("GET", f"{local_url('sabnzbd')}/api?mode=get_cats&output=json&apikey={key}")
+        have = set((have or {}).get("categories") or []) if isinstance(have, dict) else set()
+        for cat in ("tv", "movies", "music", "prowlarr"):
+            if cat not in have:
+                q = urllib.parse.urlencode({"mode": "set_config", "section": "categories", "keyword": cat,
+                                            "dir": cat, "output": "json", "apikey": key})
+                http("GET", f"{local_url('sabnzbd')}/api?{q}")
         if not env("USENET_HOST"):
             warn("sabnzbd: no usenet server configured – add one in SABnzbd (Config > Servers)")
 
@@ -1133,6 +1159,14 @@ def wire_plex() -> None:
         return warn("plex: not claimed yet – run `sudo nebula plex-login` (or sign in at "
                     f"http://{env('HOST_IP')}:32400/web), then: sudo nebula wire plex sonarr radarr lidarr")
     S.set("PLEX_TOKEN", token)
+    # right after a claim the server answers 403 to its new token for a little while
+    for _ in range(40):
+        st, _ = http("GET", f"{base}/:/prefs?{urllib.parse.urlencode({'X-Plex-Token': token})}", timeout=10)
+        if st == 200:
+            break
+        time.sleep(3)
+    else:
+        warn("plex: the server doesn't accept its token yet – re-run later: sudo nebula wire plex sonarr radarr")
 
     acct = plex_account(acct_token or token)
     has_pass = plex_pass(acct)
@@ -2118,7 +2152,7 @@ def doctor_adopted_apps(d: Doctor) -> None:
                 st, health = http("GET", f"{base}/api/{ver}/health", headers={"X-Api-Key": key}, timeout=15)
                 if st == 200:
                     for h in health or []:
-                        if h.get("type") in ("warning", "error"):
+                        if h.get("type") in ("warning", "error") and not _arr_advice(h):
                             (d.bad if h.get("type") == "error" else d.warn)(f"{folder.name}: {h.get('message', '').strip()}")
                     break
     if dockermgr_on():
@@ -2157,6 +2191,11 @@ def doctor_apps(d: Doctor) -> None:
             d.bad(f"Docker Manager: no answer on port {env('DOCKERMGR_WEB_PORT', '5050')} – systemctl status dockermgr-web")
 
 
+def _arr_advice(h: dict) -> bool:
+    """*arr health notes that are advice, not problems (shown by every fresh install)."""
+    return str(h.get("message", "")).startswith("Allowed Hosts is not configured")
+
+
 def doctor_app_api(d: Doctor, app: str) -> None:
     c = CATALOG[app]
     t = c["title"]
@@ -2165,7 +2204,7 @@ def doctor_app_api(d: Doctor, app: str) -> None:
         st, health = a.call("GET", "/health", timeout=15)
         if st != 200:
             return d.bad(f"{t}: API not answering ({st}) – check its API key in {paths()['appdata']}/{app}/config.xml")
-        issues = [h for h in health or [] if h.get("type") in ("warning", "error")]
+        issues = [h for h in health or [] if h.get("type") in ("warning", "error") and not _arr_advice(h)]
         if not issues:
             d.ok(f"{t}: running, no health issues")
         for h in issues:
@@ -2180,7 +2219,7 @@ def doctor_app_api(d: Doctor, app: str) -> None:
     if app == "qbittorrent":
         st, body = http("POST", local_url(app) + "/api/v2/auth/login", form={"username": app_user(), "password": app_password()},
                         headers={"Referer": local_url(app)})
-        return d.ok(f"{t}: login works") if str(body).strip() == "Ok." else d.bad(f"{t}: login failed ({st})")
+        return d.ok(f"{t}: login works") if qbit_login_ok(st, body) else d.bad(f"{t}: login failed ({st})")
     if app == "sabnzbd":
         key = S.get("SABNZBD_API_KEY")
         st, body = http("GET", f"{local_url(app)}/api?mode=get_config&section=servers&output=json&apikey={key}")

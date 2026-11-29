@@ -211,7 +211,7 @@ class PreseedTests(EngineTest):
         root = ET.parse(appdata / "sonarr" / "config.xml").getroot()
         self.assertEqual(root.findtext("ApiKey"), n.S.get("SONARR_API_KEY"))
         self.assertEqual(root.findtext("Port"), "8989")
-        self.assertEqual(root.findtext("AuthenticationRequired"), "DisabledForLocalAddresses")
+        self.assertEqual(root.findtext("AuthenticationRequired"), "Enabled")
 
     def test_existing_arr_key_wins(self):
         appdata = self.tmp / "nebula" / "appdata" / "radarr"
@@ -517,6 +517,10 @@ class FakePlex(BaseHTTPRequestHandler):
         if u.path == "/library/sections":
             return self._send(200, {"MediaContainer": {"Directory": [
                 {"Location": [{"path": loc}]} for _, loc, _ in st["libs"]]}})
+        if u.path == "/:/prefs":
+            # a just-claimed server refuses its new token for a few calls (seen on real Plex)
+            st["prefs_checks"] = st.get("prefs_checks", 0) + 1
+            return self._send(403 if st["prefs_checks"] <= st.get("refuse_first", 0) else 200, {})
         self._send(404)
 
     def do_PUT(self):
@@ -603,6 +607,13 @@ class NasProbeTests(EngineTest):
         self.assertEqual(n._share_line("movies", [f"Film {i} (2001)" for i in range(147)]), "movies\t147 folders")
         self.assertEqual(n._share_line("media", ["Movies", "TV"] + [f"x{i}" for i in range(9)]), "media\t11 folders – has Movies, TV")
         self.assertEqual(n._share_line("empty", []), "empty\t(empty)")
+
+    def test_qbit_login_answers(self):
+        n = load_engine(self.tmp)
+        self.assertTrue(n.qbit_login_ok(200, "Ok."))     # qBittorrent 4.x
+        self.assertTrue(n.qbit_login_ok(204, None))      # 5.x
+        self.assertFalse(n.qbit_login_ok(200, "Fails."))
+        self.assertFalse(n.qbit_login_ok(401, "Forbidden"))
 
     def test_guess_multi_layout(self):
         n = load_engine(self.tmp)
@@ -885,11 +896,14 @@ class WireTests(EngineTest):
             n = load_engine(self.tmp, APPS="plex", PLEX_TV_BASE=f"http://127.0.0.1:{port}",
                             NEBULA_GPU='{"intel": true, "vaapi": true, "nvidia": false}')
             n.CATALOG["plex"]["port"] = port
-            FakePlex.state = {"polls": 0, "libs": [], "prefs": {}, "prefs_xml": n.plex_prefs()}
+            FakePlex.state = {"polls": 0, "libs": [], "prefs": {}, "prefs_xml": n.plex_prefs(), "refuse_first": 2}
             self.assertEqual(n.cmd_plex_login(timeout=20), 0)
             self.assertEqual(n.S.get("PLEX_ACCOUNT_TOKEN"), "acct-tok")
             self.assertEqual(n.cmd_plex_login(timeout=20), 0)     # already signed in: no new pin
-            n.wire_plex()
+            from unittest import mock
+            with mock.patch.object(n.time, "sleep", lambda _s: None):
+                n.wire_plex()                                     # waits out the 403s after the claim
+            self.assertEqual(FakePlex.state["prefs_checks"], 3)
             n.wire_plex()                                         # re-run: no duplicate libraries
             st = FakePlex.state
             self.assertEqual(n.S.get("PLEX_TOKEN"), "server-tok")
@@ -1011,7 +1025,7 @@ class WireTests(EngineTest):
             self.assertEqual(fields["tvCategory"], "tv")
             self.assertTrue(qb["enable"])
             self.assertEqual(st["host"]["username"], "admin")
-            self.assertEqual(st["host"]["authenticationRequired"], "disabledForLocalAddresses")
+            self.assertEqual(st["host"]["authenticationRequired"], "enabled")
             self.assertEqual(n.WARNINGS, [])
         finally:
             srv.shutdown()
