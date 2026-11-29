@@ -1833,6 +1833,134 @@ def public_href(app: str) -> str:
     return f"http://{env('HOST_IP', 'localhost')}:{c['port']}{c.get('path', '')}"
 
 
+# --------------------------------------------------------------------------- router + NAS links
+# Recognised from their web pages; first match wins. Icons: dashboard-icons / selfh.st / mdi.
+ROUTER_BRANDS = [
+    (r"telus", "TELUS Home Hub", "mdi-router-wireless-#66CC00"),     # no TELUS logo in any icon set
+    (r"bell|giga ?hub", "Bell Home Hub", "mdi-router-wireless-#00549A"),
+    (r"rogers|ignite", "Rogers Ignite", "mdi-router-wireless-#DA291C"),
+    (r"opnsense", "OPNsense", "opnsense.png"),
+    (r"pfsense", "pfSense", "pfsense.png"),
+    (r"asus|asuswrt|rt-a[cx]\d|main_login\.asp", "ASUS Router", "asus.png"),
+    (r"unifi|ubiquiti|edgeos", "UniFi", "unifi.png"),
+    (r"tp-?link|deco", "TP-Link", "tp-link.png"),
+    (r"netgear|orbi", "NETGEAR", "netgear.png"),
+    (r"fritz", "FRITZ!Box", "fritzbox.png"),
+    (r"mikrotik|routeros", "MikroTik", "mikrotik.png"),
+    (r"openwrt|luci", "OpenWrt", "openwrt.png"),
+    (r"linksys", "Linksys", "si-linksys"),
+    (r"google|nest wifi", "Google Wifi", "google-wifi.png"),
+]
+NAS_BRANDS = [
+    (r"synology|diskstation", "Synology NAS", "synology-dsm.png"),
+    (r"qnap|\bqts\b|quts", "QNAP NAS", "qnap.png"),
+    (r"truenas|freenas", "TrueNAS", "truenas.png"),
+    (r"unraid", "Unraid", "unraid.png"),
+    (r"openmediavault", "OpenMediaVault", "openmediavault.png"),
+]
+NAS_PORTS = [("http", 5000), ("https", 5001), ("http", 8080), ("http", 9090), ("https", 443), ("http", 80)]
+
+
+def _probe_page(url: str) -> tuple[int, str]:
+    """(status, page text + final URL + Server header) – for recognising a device's web page."""
+    import ssl
+    opener = urllib.request.build_opener(urllib.request.HTTPSHandler(context=ssl._create_unverified_context()))
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (nebula)", "Accept": "text/html,*/*"})
+    try:
+        with opener.open(req, timeout=4) as r:
+            return r.status, f"{r.read(300000).decode('utf-8', 'replace')} {r.geturl()} {r.headers.get('Server', '')}"
+    except urllib.error.HTTPError as e:
+        return e.code, f"{(e.read() or b'').decode('utf-8', 'replace')} {e.headers.get('Server', '')}"
+    except (urllib.error.URLError, OSError, ValueError):
+        return 0, ""
+
+
+def _probe_device(base: str) -> tuple[int, str]:
+    """A device's start page, following up to two JavaScript redirects (ASUS and QNAP only
+    say who they are on the page they redirect to)."""
+    st, text = _probe_page(base + "/")
+    seen, page = {"/"}, text
+    for _ in range(2):
+        m = (re.search(r"""location(?:\.href)?\s*=\s*['"](/[^'"?#]*)""", page)
+             or re.search(r"""redirect_suffix\s*=\s*['"](/[^'"?#]*)""", page))
+        if not st or not m or m.group(1) in seen:
+            break
+        seen.add(m.group(1))
+        st2, page = _probe_page(base + m.group(1))
+        if not st2:
+            break
+        text += " " + page
+    return st, text
+
+
+def _brand(text: str, table: list) -> tuple[str, str] | None:
+    low = text.lower()
+    return next(((name, icon) for pat, name, icon in table if re.search(pat, low)), None)
+
+
+def default_gateway() -> str:
+    if env("STATIC_GATEWAY") and truthy(env("STATIC_IP", "no")):
+        return env("STATIC_GATEWAY")
+    r = subprocess.run(["ip", "-4", "route", "show", "default"], capture_output=True, text=True)
+    m = re.search(r"via (\S+)", r.stdout)
+    return m.group(1) if m else ""
+
+
+def detect_router(ip: str) -> dict:
+    for scheme in ("http", "https"):
+        st, text = _probe_device(f"{scheme}://{ip}")
+        if st:
+            name, icon = _brand(text, ROUTER_BRANDS) or ("Router", "router.png")
+            return {"name": name, "icon": icon, "href": f"{scheme}://{ip}"}
+    return {"name": "Router", "icon": "router.png", "href": f"http://{ip}"}
+
+
+def detect_nas(host: str) -> dict:
+    first = None
+    for scheme, port in NAS_PORTS:
+        st, text = _probe_device(f"{scheme}://{host}:{port}")
+        if not st:
+            continue
+        href = f"{scheme}://{host}" + ("" if (scheme, port) in (("http", 80), ("https", 443)) else f":{port}")
+        b = _brand(text, NAS_BRANDS)
+        if b:
+            return {"name": b[0], "icon": b[1], "href": href}
+        first = first or href
+    return {"name": "NAS", "icon": "mdi-nas", "href": first or f"http://{host}"}
+
+
+def network_links() -> list[dict]:
+    """Homepage cards for the router and the NAS (as on Abhay's dashboard). Recognised once
+    and remembered; ROUTER_NAME/_URL/_ICON and NAS_NAME/_URL/_ICON override, and
+    NETWORK_LINKS=no leaves them out."""
+    if not truthy(env("NETWORK_LINKS", "yes")):
+        return []
+    cache = Path(env("NEBULA_STATE", "/var/lib/nebula")) / "network.json"
+    try:
+        known = json.loads(cache.read_text())
+    except (OSError, ValueError):
+        known = {}
+    out = []
+    for kind, host, detect, desc in (("router", env("ROUTER_HOST") or default_gateway(), detect_router, "Router admin"),
+                                     ("nas", env("NAS_HOST"), detect_nas, "NAS admin")):
+        if not host:
+            continue
+        k = f"{kind}:{host}"
+        if k not in known:
+            known[k] = detect(host)
+        d = dict(known[k])
+        p = kind.upper()
+        d = {"name": env(f"{p}_NAME") or d["name"], "href": env(f"{p}_URL") or d["href"],
+             "icon": env(f"{p}_ICON") or d["icon"]}
+        out.append({d["name"]: {"href": d["href"], "description": desc, "icon": d["icon"]}})
+    try:
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        cache.write_text(json.dumps(known, indent=1))
+    except OSError:
+        pass
+    return out
+
+
 # What the service cards show (as on nova's dashboard)
 HOMEPAGE_FIELDS = {
     "sonarr": {"enableQueue": True, "fields": ["series", "wanted", "queued"]},
@@ -1902,7 +2030,11 @@ def homepage_services() -> list:
         groups["Infrastructure"].insert(0, {"Docker Manager": {
             "icon": "docker-engine.png", "href": href, "description": "Start, stop and update apps",
             "siteMonitor": f"http://{env('HOST_IP', 'localhost')}:{port}/login"}})
-    return [{g: items} for g, items in groups.items() if items]
+    out = [{g: items} for g, items in groups.items() if items]
+    net = network_links()
+    if net:
+        out.append({"Network": net})
+    return out
 
 
 def cmd_homepage(restart: bool = True) -> None:
@@ -1980,8 +2112,10 @@ def cmd_homepage(restart: bool = True) -> None:
 
 
 # --------------------------------------------------------------------------- adopted servers' Homepage
-# Icons that are dark and vanish on Homepage's dark theme, and what to show instead.
+# Icons that vanish (dark) or are hard to make out on Homepage's dark theme, and what to show instead.
 DARK_ICONS = {
+    "synology.png": "synology-dsm.png",
+    "synology": "synology-dsm",
     "docker.png": "docker-engine.png",
     "docker": "docker-engine",
     "cockpit.png": "https://cdn.jsdelivr.net/gh/selfhst/icons/png/cockpit-light.png",
@@ -2064,8 +2198,15 @@ def cmd_homepage_refresh() -> int:
     svc = cfg / "services.yaml"
     if svc.exists():
         text = svc.read_text()
-        new = re.sub(r"(?m)^([ \t]*icon:[ \t]*)([\w.-]+)[ \t]*$",
-                     lambda m: m.group(1) + DARK_ICONS.get(m.group(2), m.group(2)), text)
+        new = re.sub(r"""(?m)^([ \t]*icon:[ \t]*)(["']?)([\w.-]+)\2[ \t]*$""",
+                     lambda m: m.group(1) + m.group(2) + DARK_ICONS.get(m.group(3), m.group(3)) + m.group(2), text)
+        # links to the router and the NAS (like Abhay's), unless the dashboard already has them
+        missing = [item for item in network_links()
+                   if (urllib.parse.urlparse(next(iter(item.values()))["href"]).hostname or "") not in new]
+        if missing:
+            new = new.rstrip("\n") + "\n\n" + to_yaml([{"Network": missing}])
+            for item in missing:
+                ok(f"homepage: added {next(iter(item))} ({next(iter(item.values()))['href']})")
         if new != text:
             backup(svc)
             svc.write_text(new)

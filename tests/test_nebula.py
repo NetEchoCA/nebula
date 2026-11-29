@@ -25,6 +25,7 @@ def load_engine(tmp: Path, **overrides):
     env = {
         "NEBULA_SECRETS": str(tmp / "secrets.env"),
         "NEBULA_STATE": str(tmp / "state"),
+        "NETWORK_LINKS": "no",            # no probing the real network in tests
         "NEBULA_HOME": str(tmp / "nebula"),
         "STACK_DIR": str(tmp / "home" / "adminuser" / "docker"),
         "APPDATA": str(tmp / "nebula" / "appdata"),
@@ -350,7 +351,8 @@ class HomepageRefreshTests(EngineTest):
         (cfg / "settings.yaml").write_text("---\ntitle: Friend's Homelab\n\nbackground: {}\ncardBlur: sm\ntheme: dark\n"
                                            "layout:\n  Media:\n    style: row\n    columns: 2\n")
         (cfg / "services.yaml").write_text("- Admin:\n    - Docker Manager:\n        icon: docker.png\n"
-                                           "    - Cockpit:\n        icon: cockpit.png\n    - Plex:\n        icon: plex.png\n")
+                                           "    - Cockpit:\n        icon: cockpit.png\n    - Plex:\n        icon: plex.png\n"
+                                           "    - NAS:\n        icon: \"synology.png\"\n")
         vols = [f"      - {cfg}:/app/config", "      - /var/run/docker.sock:/var/run/docker.sock:ro"]
         mounts = [{"Source": str(cfg), "Destination": "/app/config"}]
         if with_images:
@@ -380,11 +382,27 @@ class HomepageRefreshTests(EngineTest):
         self.assertIn("icon: docker-engine.png", sv)
         self.assertIn("cockpit-light.png", sv)
         self.assertIn("icon: plex.png", sv)
+        self.assertIn('icon: "synology-dsm.png"', sv)                 # quoted names too
         for f in (cfg / "settings.yaml", cfg / "services.yaml", d / "compose.yml"):
             self.assertTrue(f.with_name(f.name + ".before-nebula-bg").exists(), f)
         before = {f: f.read_text() for f in (cfg / "settings.yaml", cfg / "services.yaml", d / "compose.yml")}
         n.cmd_homepage_refresh()                                  # again: nothing changes
         self.assertEqual({f: f.read_text() for f in before}, before)
+
+    def test_adds_router_and_nas_links(self):
+        d, insp = self.setup_homepage(with_images=True)
+        n = load_engine(self.tmp, NEBULA_HOMEPAGE_INSPECT=str(insp), NEBULA_NO_DOCKER="1", NETWORK_LINKS="yes",
+                        ROUTER_HOST="192.168.10.1", NAS_HOST="192.168.10.3")
+        n._probe_page = lambda url: NetworkLinksTests.PAGES.get(url, (0, ""))
+        n.cmd_homepage_refresh()
+        services = yaml.safe_load((d / "config" / "services.yaml").read_text()) if yaml else None
+        text = (d / "config" / "services.yaml").read_text()
+        self.assertIn("TELUS Home Hub", text)
+        self.assertIn("http://192.168.10.3:5000", text)
+        if services:
+            self.assertEqual(next(iter(services[-1])), "Network")
+        n.cmd_homepage_refresh()                                   # already linked: not added twice
+        self.assertEqual((d / "config" / "services.yaml").read_text().count("TELUS Home Hub"), 1)
 
     def test_with_images_folder(self):                    # like Abhay's
         d, insp = self.setup_homepage(with_images=True)
@@ -400,6 +418,55 @@ class HomepageRefreshTests(EngineTest):
         insp.write_text("{}")
         n = load_engine(self.tmp, NEBULA_HOMEPAGE_INSPECT=str(insp), NEBULA_NO_DOCKER="1")
         self.assertEqual(n.cmd_homepage_refresh(), 0)
+
+
+class NetworkLinksTests(EngineTest):
+    PAGES = {
+        "http://192.168.10.1/": (200, '<script>location="login.htm"</script> TELUS http://192.168.10.1/login.htm'),
+        "http://192.168.10.3:5000/": (200, "<title>sarah-nas - Synology NAS</title>"),
+        # ASUS and QNAP only name themselves on the page their start page redirects to
+        "http://192.168.20.1/": (200, "<script>window.top.location.href='/Main_Login.asp';</script>"),
+        "http://192.168.20.1/Main_Login.asp": (200, "<title>Wireless Router GT-BE98 Pro</title>"),
+        "http://192.168.20.3:5000/": (401, "<title>401 Unauthorized</title> Apache"),
+        "http://192.168.20.3:9090/": (200, 'redirect_suffix = "/redirect.html?count="+Math.random();'),
+        "http://192.168.20.3:9090/redirect.html": (200, "QTS"),
+        "http://192.168.30.1/": (200, "<title>Login</title>"),
+    }
+
+    def engine(self, **kw):
+        n = load_engine(self.tmp, NETWORK_LINKS="yes", **kw)
+        n._probe_page = lambda url: self.PAGES.get(url, (0, ""))
+        return n
+
+    def test_recognised(self):
+        n = self.engine(ROUTER_HOST="192.168.10.1", NAS_HOST="192.168.10.3")          # like Sarah's
+        self.assertEqual(n.network_links(), [
+            {"TELUS Home Hub": {"href": "http://192.168.10.1", "description": "Router admin", "icon": "mdi-router-wireless-#66CC00"}},
+            {"Synology NAS": {"href": "http://192.168.10.3:5000", "description": "NAS admin", "icon": "synology-dsm.png"}}])
+        n = self.engine(ROUTER_HOST="192.168.20.1", NAS_HOST="192.168.20.3")          # like Abhay's
+        self.assertEqual([(next(iter(x)), next(iter(x.values()))["icon"]) for x in n.network_links()],
+                         [("ASUS Router", "asus.png"), ("QNAP NAS", "qnap.png")])
+        self.assertEqual(next(iter(n.network_links()[1].values()))["href"], "http://192.168.20.3:9090")
+
+    def test_unknown_and_overrides(self):
+        n = self.engine(ROUTER_HOST="192.168.30.1", NAS_HOST="192.168.30.5", NAS_NAME="Big NAS", NAS_URL="http://nas.lan")
+        links = n.network_links()
+        self.assertEqual(links[0], {"Router": {"href": "http://192.168.30.1", "description": "Router admin", "icon": "router.png"}})
+        self.assertEqual(links[1], {"Big NAS": {"href": "http://nas.lan", "description": "NAS admin", "icon": "mdi-nas"}})
+
+    def test_remembered(self):
+        n = self.engine(ROUTER_HOST="192.168.10.1", NAS_HOST="192.168.10.3")
+        n.network_links()
+        n._probe_page = lambda url: (_ for _ in ()).throw(AssertionError("probed again"))
+        self.assertEqual(next(iter(n.network_links()[0])), "TELUS Home Hub")
+
+    @unittest.skipUnless(yaml, "PyYAML not installed")
+    def test_on_the_dashboard(self):
+        n = self.engine(ROUTER_HOST="192.168.10.1", NAS_HOST="192.168.10.3")
+        n.cmd_secrets()
+        n.cmd_homepage(restart=False)
+        services = yaml.safe_load((Path(os.environ["APPDATA"]) / "homepage" / "services.yaml").read_text())
+        self.assertEqual(next(iter(services[-1])), "Network")
 
 
 class GeocodeTests(EngineTest):
