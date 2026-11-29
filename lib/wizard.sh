@@ -695,7 +695,7 @@ RESTORE_SNAPSHOT_TIME=%q
 
 run_wizard() {
   step "Setup wizard"
-  info "Press Enter to accept the [default]. Everything can be changed later in $NEBULA_CONF."
+  info "Press Enter to accept the [default], or type - to leave a value empty. Everything can be changed later in $NEBULA_CONF."
 
   if [[ ! -f $NEBULA_CONF ]]; then
     local restore=no
@@ -837,15 +837,22 @@ run_wizard() {
     fi
 
     section "Web addresses (Let's Encrypt)"
-    info "Apps can get addresses like https://home.<name>.${BASE_DOMAIN:-netecho.ca} with a real certificate."
-    [[ -n ${SERVER_LABEL:-} ]] || SERVER_LABEL="$(hostname -s | tr '[:upper:]' '[:lower:]')"
-    ask SERVER_LABEL "Name for this server, the * in home.*.${BASE_DOMAIN:-netecho.ca} (blank = skip)"
-    SERVER_LABEL="${SERVER_LABEL,,}"
-    while [[ -n $SERVER_LABEL && ! $SERVER_LABEL =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$ ]]; do
-      warn "Use letters, digits and dashes only (e.g. nova, media-box)."
-      SERVER_LABEL=""
-      ask SERVER_LABEL "Name for this server (blank = skip)"
-    done
+    info "Apps can get addresses like https://home.<name>.${BASE_DOMAIN:-netecho.ca} with a real certificate (needs a Cloudflare API token)."
+    local web=no; [[ -n ${SERVER_LABEL:-} ]] && web=yes
+    ask_yn web "Give this server's apps web addresses? (no = reach them by IP and port)"
+    if [[ $web != yes ]]; then
+      SERVER_LABEL="" DOMAIN="" CLOUDFLARE_DNS_API_TOKEN=""
+    else
+      [[ -n ${SERVER_LABEL:-} ]] || SERVER_LABEL="${SERVER_HOSTNAME:-$(hostname -s)}"; SERVER_LABEL="${SERVER_LABEL,,}"
+      ask SERVER_LABEL "Name for this server, the * in home.*.${BASE_DOMAIN:-netecho.ca}"
+      SERVER_LABEL="${SERVER_LABEL,,}"
+      while [[ ! $SERVER_LABEL =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$ ]]; do
+        warn "Use letters, digits and dashes only (e.g. nova, media-box)."
+        SERVER_LABEL=""
+        ask SERVER_LABEL "Name for this server"
+        have_tty || break
+      done
+    fi
     if [[ -n $SERVER_LABEL ]]; then
       ask BASE_DOMAIN "Base domain (its DNS must be on Cloudflare)"
       DOMAIN=""

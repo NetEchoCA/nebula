@@ -56,6 +56,7 @@ ask() {
   if ! have_tty; then printf -v "$__var" '%s' "$__def"; return 0; fi
   printf '%s?%s %s%s%s%s: ' "$C_CYAN" "$C_RESET" "$C_BOLD" "$__q" "$C_RESET" "${__def:+ ${C_DEF}[$__def]${C_RESET}}" >/dev/tty
   IFS= read -r __ans </dev/tty || true
+  if [[ $__ans == - ]]; then printf -v "$__var" ''; return 0; fi    # "-" clears a value
   printf -v "$__var" '%s' "${__ans:-$__def}"
 }
 
