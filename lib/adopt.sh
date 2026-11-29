@@ -79,7 +79,7 @@ wizard_adopt() {
   local keep_backup_pw=${BACKUP_PASSWORD:-} keep_secondary=${BACKUP_SECONDARY:-} keep_notify=${NOTIFY_URL:-}
   adopt_detect
 
-  tprintf '\n%s-- What nebula found --%s\n' "$C_BOLD" "$C_RESET"
+  section "What nebula found"
   tprintf '  Apps folder:   %s (owner %s)\n' "${DOCKER_ROOT:-?}" "${ADMIN_USER:-?}"
   tprintf '  Apps:          %s\n' "$(adopt_apps | tr '\n' ' ')"
   tprintf '  NAS shares:    %s  (on %s)\n' "${NAS_SHARES:-none}" "${NAS_HOST:-–}"
@@ -98,7 +98,7 @@ wizard_adopt() {
   ADOPTED=yes APPS="" SUDO_USERS="" TAILSCALE=no STATIC_IP=no DOCKERMGR_WEB=yes OLD_BACKUP_RETIRE_AFTER=3
 
   # Backups
-  tprintf '\n%s-- Backups --%s\n' "$C_BOLD" "$C_RESET"
+  section "Backups"
   if [[ -z $NAS_SHARES ]]; then
     warn "No NAS share found – backups need one"; BACKUP=no
   else
@@ -122,7 +122,7 @@ wizard_adopt() {
   fi
 
   NOTIFY_URL=$keep_notify
-  tprintf '\n%s-- Alerts --%s\n' "$C_BOLD" "$C_RESET"
+  section "Alerts"
   ask NOTIFY_URL "ntfy topic URL for this server's alerts (blank = none)" "$NOTIFY_URL"
   [[ -z $NOTIFY_URL || $NOTIFY_URL == *://* ]] || NOTIFY_URL="https://$NOTIFY_URL"
   wizard_ups

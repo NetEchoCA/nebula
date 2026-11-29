@@ -88,7 +88,7 @@ _wizard_nas_manual() {
 }
 
 wizard_nas() {
-  tprintf '\n%s-- NAS --%s\n' "$C_BOLD" "$C_RESET"
+  section "NAS"
   ask NAS_HOST "NAS address (IP or hostname, blank = no NAS)"
   if [[ -z $NAS_HOST ]]; then
     NAS_SHARES=""
@@ -247,7 +247,7 @@ wizard_nas() {
 }
 
 wizard_backup() {
-  tprintf '\n%s-- Backups --%s\n' "$C_BOLD" "$C_RESET"
+  section "Backups"
   if [[ -z ${NAS_SHARES:-} ]]; then
     info "No NAS shares, so no backups (they're stored on the NAS)."; BACKUP=no; return 0
   fi
@@ -372,7 +372,7 @@ wizard_offsite() {
 # Asked early and joined right away, so the admin console (key expiry, routes, ACLs) is
 # finished, and checked, before the rest of the setup.
 wizard_tailscale() {
-  tprintf '\n%s-- Tailscale --%s\n' "$C_BOLD" "$C_RESET"
+  section "Tailscale"
   ask_yn TAILSCALE "Join this server to your Tailscale network?"
   [[ $TAILSCALE == yes ]] || return 0
   ask_secret TS_AUTHKEY "Tailscale auth key (blank = open a login link now)"
@@ -514,7 +514,7 @@ wizard_needed_folders() {
 }
 
 wizard_ups() {
-  tprintf '\n%s-- UPS (battery backup) --%s\n' "$C_BOLD" "$C_RESET"
+  section "UPS (battery backup)"
   tprintf '    1) no UPS\n    2) plugged into this server by USB\n    3) plugged into a NAS that shares it over the network\n'
   local pick def=1
   case ${UPS_MODE:-none} in usb) def=2 ;; nas) def=3 ;; esac
@@ -551,7 +551,7 @@ wizard_ups() {
 
 # ---- Restore: bring back a server's settings from its backup on the NAS -------
 wizard_restore() {
-  tprintf '\n%s-- Restore from a backup --%s\n' "$C_BOLD" "$C_RESET"
+  section "Restore from a backup"
   info "Connect to the NAS that holds the backups."
   _ensure_smbclient || die "Couldn't install smbclient to reach the NAS"
   if ! command -v restic >/dev/null 2>&1 || ! command -v mount.cifs >/dev/null 2>&1; then
@@ -684,7 +684,7 @@ run_wizard() {
   cur_tz="$(timedatectl show -p Timezone --value 2>/dev/null || cat /etc/timezone 2>/dev/null || true)"
   [[ -f $NEBULA_CONF || -z $cur_tz || $cur_tz == Etc/UTC ]] || TIMEZONE="$cur_tz"
 
-  printf '\n%s-- Server --%s\n' "$C_BOLD" "$C_RESET" >/dev/tty
+  section "Server"
   ask SERVER_HOSTNAME "Hostname"
   ask TIMEZONE "Timezone (e.g. America/Toronto)"
   SERVER_HOSTNAME=${SERVER_HOSTNAME%%.*}
@@ -709,7 +709,7 @@ run_wizard() {
     info "Pick an address outside your router's DHCP range (or reserve it in the router). It takes effect at the next reboot."
   fi
 
-  printf '\n%s-- Users --%s\n' "$C_BOLD" "$C_RESET" >/dev/tty
+  section "Users"
   ask ADMIN_USER "Name of the admin account to create (owns the apps in ~/docker + NAS credentials)"
   while [[ ! $ADMIN_USER =~ ^[a-z_][a-z0-9_-]*$ || $ADMIN_USER == root ]]; do
     warn "Use lowercase letters, digits, - or _ (and not root)."
@@ -731,7 +731,7 @@ run_wizard() {
   wizard_nas
   wizard_backup
 
-  printf '\n%s-- Apps --%s\n' "$C_BOLD" "$C_RESET" >/dev/tty
+  section "Apps"
   local a sel=() v
   for a in "${ALL_APPS[@]}"; do
     if [[ " $APPS " == *" $a "* ]]; then v=yes; else v=no; fi
@@ -742,7 +742,7 @@ run_wizard() {
   wizard_needed_folders
 
   if app_enabled plex && command -v python3 >/dev/null 2>&1; then
-    printf '\n%s-- Plex --%s\n' "$C_BOLD" "$C_RESET" >/dev/tty
+    section "Plex"
     local plex_now=yes
     info "Signing in now lets nebula claim the server for your (Plex Pass) account and finish Plex unattended."
     ask_yn plex_now "Sign in to Plex now with a plex.tv/link code?"
@@ -797,7 +797,7 @@ run_wizard() {
   fi
 
   if app_enabled npm; then
-    printf '\n%s-- Nginx Proxy Manager --%s\n' "$C_BOLD" "$C_RESET" >/dev/tty
+    section "Nginx Proxy Manager"
     info "NPM's admin page (http://<server>:81) logs in with an email address and a password."
     ask NPM_EMAIL "NPM login email (blank = ${APP_EMAIL:-the app email})"
     while true; do
@@ -809,7 +809,7 @@ run_wizard() {
       while [[ -z $NPM_EMAIL ]]; do ask NPM_EMAIL "NPM login email (required)"; done
     fi
 
-    printf '\n%s-- Web addresses (Let'"'"'s Encrypt) --%s\n' "$C_BOLD" "$C_RESET" >/dev/tty
+    section "Web addresses (Let's Encrypt)"
     info "Apps can get addresses like https://home.<name>.${BASE_DOMAIN:-netecho.ca} with a real certificate."
     [[ -n ${SERVER_LABEL:-} ]] || SERVER_LABEL="$(hostname -s | tr '[:upper:]' '[:lower:]')"
     ask SERVER_LABEL "Name for this server, the * in home.*.${BASE_DOMAIN:-netecho.ca} (blank = skip)"
@@ -833,7 +833,7 @@ run_wizard() {
 
   wizard_ups
 
-  printf '\n%s-- Alerts --%s\n' "$C_BOLD" "$C_RESET" >/dev/tty
+  section "Alerts"
   info "ntfy can push this server's alerts to your phone: NAS offline, disk filling up, an app crashing,"
   info "failed backups, certificate expiry, failing disks, UPS on battery, reboot needed."
   local want_alerts=yes
@@ -859,7 +859,7 @@ run_wizard() {
     NOTIFY_URL=""
   fi
 
-  printf '\n%s-- dockermgr-web --%s\n' "$C_BOLD" "$C_RESET" >/dev/tty
+  section "dockermgr-web"
   ask_yn DOCKERMGR_WEB "Install dockermgr-web (start/stop/update page for the apps)?"
   if [[ $DOCKERMGR_WEB == yes ]]; then
     ask DOCKERMGR_WEB_REPO "dockermgr-web git repo"
@@ -932,7 +932,7 @@ validate_config() {
   if is_yes "${QBIT_VPN:-no}" && [[ -z ${VPN_SERVICE_PROVIDER:-} ]]; then errs+=("QBIT_VPN=yes needs VPN_SERVICE_PROVIDER"); fi
   [[ -d /usr/share/zoneinfo/${TIMEZONE:-x} ]] || [[ -f /usr/share/zoneinfo/${TIMEZONE:-x} ]] || errs+=("Unknown TIMEZONE '${TIMEZONE:-}'")
   if ((${#errs[@]})); then
-    for a in "${errs[@]}"; do printf '%s[fail]%s %s\n' "$C_RED" "$C_RESET" "$a" >&2; done
+    for a in "${errs[@]}"; do printf '%s%s %s%s\n' "$C_RED" "$S_FAIL" "$a" "$C_RESET" >&2; done
     die "Fix $NEBULA_CONF (or run: nebula deploy --reconfigure)"
   fi
 }

@@ -7,20 +7,38 @@ NEBULA_SECRETS="${NEBULA_SECRETS:-$NEBULA_ETC/secrets.env}"
 NEBULA_STATE="${NEBULA_STATE:-/var/lib/nebula}"
 NEBULA_LOG="${NEBULA_LOG:-/var/log/nebula-install.log}"
 
-if [[ -t 1 ]]; then
+# Colours whenever a person is watching: the terminal, even when the output is also piped
+# into a log (e.g. | tee). NO_COLOR=1 (or TERM=dumb) turns them off.
+_nebula_color() {
+  [[ -z ${NO_COLOR:-} && ${TERM:-dumb} != dumb ]] || return 1
+  [[ -t 1 ]] || { : >/dev/tty; } 2>/dev/null
+}
+if _nebula_color; then
   C_RESET=$'\033[0m'; C_BOLD=$'\033[1m'; C_DIM=$'\033[2m'
-  C_RED=$'\033[1;31m'; C_GREEN=$'\033[1;32m'; C_YELLOW=$'\033[1;33m'; C_MAGENTA=$'\033[1;35m'; C_CYAN=$'\033[1;36m'
+  C_RED=$'\033[1;31m'; C_GREEN=$'\033[1;32m'; C_YELLOW=$'\033[1;33m'; C_BLUE=$'\033[1;34m'
+  C_MAGENTA=$'\033[1;35m'; C_CYAN=$'\033[1;36m'; C_GRAY=$'\033[90m'; C_DEF=$'\033[33m'; C_TITLE=$'\033[1;97m'
+  export NEBULA_COLOR=1
 else
-  C_RESET=""; C_BOLD=""; C_DIM=""; C_RED=""; C_GREEN=""; C_YELLOW=""; C_MAGENTA=""; C_CYAN=""
+  C_RESET=""; C_BOLD=""; C_DIM=""; C_RED=""; C_GREEN=""; C_YELLOW=""; C_BLUE=""
+  C_MAGENTA=""; C_CYAN=""; C_GRAY=""; C_DEF=""; C_TITLE=""
+fi
+if [[ ${LC_ALL:-${LC_CTYPE:-${LANG:-}}} =~ [Uu][Tt][Ff]-?8 ]]; then
+  S_OK="✓" S_WARN="!" S_FAIL="✗" S_INFO="•" S_RULE="━" S_STEP="▶"
+else
+  S_OK="ok" S_WARN="!" S_FAIL="x" S_INFO="-" S_RULE="=" S_STEP=">"
 fi
 
 _ts() { date '+%H:%M:%S'; }
 _logfile() { [[ -w "$(dirname "$NEBULA_LOG")" ]] && printf '%s %s\n' "$(date -Is)" "$*" >>"$NEBULA_LOG" 2>/dev/null; return 0; }
-step()  { printf '\n%s==>%s %s%s%s\n' "$C_MAGENTA" "$C_RESET" "$C_BOLD" "$*" "$C_RESET"; _logfile "STEP $*"; }
-info()  { printf '%s[%s]%s %s\n' "$C_CYAN" "$(_ts)" "$C_RESET" "$*"; _logfile "INFO $*"; }
-ok()    { printf '%s[ ok ]%s %s\n' "$C_GREEN" "$C_RESET" "$*"; _logfile "OK   $*"; }
-warn()  { printf '%s[warn]%s %s\n' "$C_YELLOW" "$C_RESET" "$*" >&2; _logfile "WARN $*"; NEBULA_WARNINGS+=("$*"); }
-die()   { printf '%s[fail]%s %s\n' "$C_RED" "$C_RESET" "$*" >&2; _logfile "FAIL $*"; exit 1; }
+step()  { printf '\n%s%s %s%s\n' "$C_BLUE" "$S_STEP" "$*" "$C_RESET"; _logfile "STEP $*"; }
+info()  {   # in the wizard a bullet, during the install a (grey) time
+  if [[ ${NEBULA_IN_WIZARD:-0} == 1 ]]; then printf '%s%s%s %s\n' "$C_BLUE" "$S_INFO" "$C_RESET" "$*"
+  else printf '%s%s%s %s\n' "$C_GRAY" "$(_ts)" "$C_RESET" "$*"; fi
+  _logfile "INFO $*"
+}
+ok()    { printf '%s%s%s %s\n' "$C_GREEN" "$S_OK" "$C_RESET" "$*"; _logfile "OK   $*"; }
+warn()  { printf '%s%s %s%s\n' "$C_YELLOW" "$S_WARN" "$*" "$C_RESET" >&2; _logfile "WARN $*"; NEBULA_WARNINGS+=("$*"); }
+die()   { printf '%s%s %s%s\n' "$C_RED" "$S_FAIL" "$*" "$C_RESET" >&2; _logfile "FAIL $*"; exit 1; }
 declare -ga NEBULA_WARNINGS=()
 
 require_root() { [[ $EUID -eq 0 ]] || die "Run as root (sudo $0)."; }
@@ -33,7 +51,7 @@ have_tty() { [[ $NONINTERACTIVE != 1 ]] && { : </dev/tty; } 2>/dev/null; }
 ask() {
   local __var=$1 __q=$2 __def=${3-${!1-}} __ans
   if ! have_tty; then printf -v "$__var" '%s' "$__def"; return 0; fi
-  printf '%s?%s %s%s: ' "$C_CYAN" "$C_RESET" "$__q" "${__def:+ ${C_DIM}[$__def]${C_RESET}}" >/dev/tty
+  printf '%s?%s %s%s%s%s: ' "$C_CYAN" "$C_RESET" "$C_BOLD" "$__q" "$C_RESET" "${__def:+ ${C_DEF}[$__def]${C_RESET}}" >/dev/tty
   IFS= read -r __ans </dev/tty || true
   printf -v "$__var" '%s' "${__ans:-$__def}"
 }
@@ -43,7 +61,7 @@ ask_secret() {
   local __var=$1 __q=$2 __a __b __cur=${!1-}
   if ! have_tty; then return 0; fi
   while true; do
-    printf '%s?%s %s%s: ' "$C_CYAN" "$C_RESET" "$__q" "${__cur:+ ${C_DIM}[keep current]${C_RESET}}" >/dev/tty
+    printf '%s?%s %s%s%s%s: ' "$C_CYAN" "$C_RESET" "$C_BOLD" "$__q" "$C_RESET" "${__cur:+ ${C_DEF}[keep current]${C_RESET}}" >/dev/tty
     IFS= read -rs __a </dev/tty || true; printf '\n' >/dev/tty
     if [[ -z $__a ]]; then printf -v "$__var" '%s' "$__cur"; return 0; fi
     printf '  confirm: ' >/dev/tty
@@ -58,7 +76,7 @@ ask_yn() {
   local __var=$1 __q=$2 __def=${!1-no} __ans __hint
   [[ $__def == yes ]] && __hint="Y/n" || __hint="y/N"
   if ! have_tty; then return 0; fi
-  printf '%s?%s %s [%s]: ' "$C_CYAN" "$C_RESET" "$__q" "$__hint" >/dev/tty
+  printf '%s?%s %s%s%s %s[%s]%s: ' "$C_CYAN" "$C_RESET" "$C_BOLD" "$__q" "$C_RESET" "$C_DEF" "$__hint" "$C_RESET" >/dev/tty
   IFS= read -r __ans </dev/tty || true
   case "${__ans,,}" in
     y|yes) printf -v "$__var" yes ;;
@@ -70,7 +88,20 @@ ask_yn() {
 # printf to the terminal (prompts, menus), or stderr when there is none
 # shellcheck disable=SC2059  # callers pass the format string
 tprintf() {
-  if have_tty; then printf "$@" >/dev/tty; else printf "$@" >&2; fi
+  local __out
+  # shellcheck disable=SC2059
+  __out="$(printf "$@"; printf x)"; __out=${__out%x}
+  # menu numbers ("  2) ...", "1) Synology   2) QNAP") in colour
+  [[ -n $C_CYAN ]] && __out="$(printf '%s' "$__out" | sed -E "s/(^ +|   )([0-9]+\))/\1${C_CYAN}\2${C_RESET}/g"; printf x)" && __out=${__out%x}
+  if have_tty; then printf '%s' "$__out" >/dev/tty; else printf '%s' "$__out" >&2; fi
+}
+
+# section "Name" – a wizard section heading: a coloured bar with the name in it
+section() {
+  local name="$*"; local t=" $name " fill=$((58 - ${#name} - 5)) bar
+  ((fill < 3)) && fill=3
+  bar="$(printf "%${fill}s" "" | sed "s/ /$S_RULE/g")"
+  tprintf '\n%s%s%s%s%s%s%s%s\n' "$C_MAGENTA" "$S_RULE$S_RULE$S_RULE" "$C_RESET" "$C_TITLE" "$t" "$C_RESET$C_MAGENTA" "$bar" "$C_RESET"
 }
 
 is_yes() { [[ ${1,,} =~ ^(1|y|yes|true|on)$ ]]; }

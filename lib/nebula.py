@@ -48,7 +48,9 @@ def truthy(val) -> bool:
 
 # --------------------------------------------------------------------------- output
 WARNINGS: list[str] = []
-_TTY = sys.stdout.isatty()
+# colours when stdout is a terminal, or when the shell side found one (NEBULA_COLOR=1, e.g. | tee)
+_TTY = not os.environ.get("NO_COLOR") and (sys.stdout.isatty() or os.environ.get("NEBULA_COLOR") == "1")
+_UTF = "utf" in (os.environ.get("LC_ALL") or os.environ.get("LC_CTYPE") or os.environ.get("LANG") or "").lower()
 
 
 def _c(code: str, text: str) -> str:
@@ -56,15 +58,15 @@ def _c(code: str, text: str) -> str:
 
 
 def info(msg: str) -> None:
-    print(f"{_c('1;36', '[app ]')} {msg}", flush=True)
+    print(f"{_c('1;34', '•' if _UTF else '-')} {msg}", flush=True)
 
 
 def ok(msg: str) -> None:
-    print(f"{_c('1;32', '[ ok ]')} {msg}", flush=True)
+    print(f"{_c('1;32', '✓' if _UTF else 'ok')} {msg}", flush=True)
 
 
 def warn(msg: str) -> None:
-    print(f"{_c('1;33', '[warn]')} {msg}", file=sys.stderr, flush=True)
+    print(_c("1;33", f"! {msg}"), file=sys.stderr, flush=True)
     WARNINGS.append(msg)
 
 

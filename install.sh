@@ -75,7 +75,9 @@ elif [[ ! -f $NEBULA_CONF || $RECONFIGURE == 1 || ($ADOPT == 1 && ! -f $NEBULA_C
     [[ -r $PRESET ]] || die "Can't read --preset $PRESET"
     export NEBULA_PRESET="$PRESET"
   fi
+  NEBULA_IN_WIZARD=1
   if ((ADOPT)); then wizard_adopt; else run_wizard; fi
+  NEBULA_IN_WIZARD=0
   [[ -n $PRESET ]] && rm -f "$PRESET"
 fi
 load_config
