@@ -419,6 +419,8 @@ class HomepageRefreshTests(EngineTest):
         out = n.add_status_checks(text)
         self.assertIn("        href: https://sonarr.a.netecho.ca\n        siteMonitor: https://sonarr.a.netecho.ca\n", out)
         self.assertEqual(out.count("siteMonitor:"), 2)       # Plex and Homepage already had a status
+        plex = n.add_status_checks("    - Plex:\n        href: https://plex.a.netecho.ca/web\n")
+        self.assertIn("siteMonitor: https://plex.a.netecho.ca/identity", plex)   # /web needs a login
         self.assertEqual(n.add_status_checks(out), out)      # again: nothing more
 
     def test_with_images_folder(self):                    # like Abhay's

@@ -2167,7 +2167,12 @@ def add_status_checks(text: str) -> str:
             keys.append(lines[j]); j += 1
         if any(re.match(rf"^{re.escape(ind)}(siteMonitor|ping|server|container):", k) for k in keys):
             continue
-        out.append(f"{ind}siteMonitor: {m.group(3)}")
+        url = m.group(3)
+        u = urllib.parse.urlparse(url)
+        # Plex answers its web address with 401 until you sign in: check /identity instead
+        if (u.hostname or "").startswith("plex.") or u.port == 32400:
+            url = f"{u.scheme}://{u.netloc}/identity"
+        out.append(f"{ind}siteMonitor: {url}")
     return "\n".join(out)
 
 
