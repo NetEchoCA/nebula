@@ -4,7 +4,12 @@
 step_docker() {
   step "Docker"
   local changed=0
-  if ! command -v docker >/dev/null 2>&1 || ! docker compose version >/dev/null 2>&1; then
+  # Docker from Docker's own repo: installed when missing, and replacing Debian's older
+  # docker.io package (apps, images and data in /var/lib/docker are kept)
+  local distro_pkg=0
+  dpkg-query -W -f='${Status}' docker.io 2>/dev/null | grep -q "install ok installed" && distro_pkg=1
+  if ((distro_pkg)) || ! command -v docker >/dev/null 2>&1 || ! docker compose version >/dev/null 2>&1; then
+    ((distro_pkg)) && info "Replacing Debian's Docker ($(docker --version 2>/dev/null | cut -d, -f1)) with Docker's own – apps and data are kept"
     # shellcheck disable=SC1091
     . /etc/os-release
     local distro=${ID:-debian} codename=${VERSION_CODENAME:-}
