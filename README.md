@@ -191,18 +191,21 @@ curl -fsSL https://nebula.netecho.ca/receive-backups.sh | sudo bash -s -- "<key>
 That command creates an SFTP-only account for the backups, with no shell. The receiving server doesn't
 need to be a nebula server.
 
-**Second copy on nova (rest-server).** To keep a server's second copy on nova, run this on your laptop,
-not on the server:
+**Second copy on nova (rest-server).** Pick "on nova" at the wizard's offsite question. Near the end
+of the install, after Tailscale is up, nebula connects to nova from the new server. You type nova's SSH
+password (unless a key works) and its sudo password; neither is kept. It then gives the server its own
+dataset with a quota and a login that reaches only that server's backups, and saves the address. The
+server must be allowed to reach nova on tcp:22 for that step, and on tcp:8000 from then on. Re-run just
+that step with `sudo nebula deploy --only backup`.
+
+The same tool works from a laptop:
 
 ```bash
-curl -fsSL https://nebula.netecho.ca/offsite.sh | bash -s -- add <server-hostname>
+curl -fsSL https://nebula.netecho.ca/offsite.sh | bash -s -- list
 ```
 
-It needs the laptop's SSH key on nova and your sudo password there. It gives the server its own dataset
-with a quota, plus a login that reaches only that server's backups, and copies the offsite address to the
-clipboard to paste into the wizard. `list`, `url <name>` and `remove <name>` do the rest. The logins are
-kept on nova, root-only. [CLAUDE.md](CLAUDE.md) has the full enrollment steps, including the Tailscale ACL
-line to add.
+`add <name>`, `url <name>` and `remove <name>` do the rest. The logins are kept on nova, root-only.
+[CLAUDE.md](CLAUDE.md) has the full steps, including the Tailscale ACL lines.
 
 Commands: `sudo nebula backup status | run | snapshots | check | key | password`.
 

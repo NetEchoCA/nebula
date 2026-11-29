@@ -66,7 +66,7 @@ adopt_apps() {   # app folders under DOCKER_ROOT (those with a compose file)
 ADOPT_VARS=(ADOPTED SERVER_HOSTNAME TIMEZONE ADMIN_USER SUDO_USERS DOCKER_ROOT
   NAS_HOST NAS_SHARES SMB_CREDENTIALS_FILE SMB_MOUNT_OPTS MEDIA_ROOT
   APPS TAILSCALE STATIC_IP DOCKERMGR_WEB OLD_WATCHDOG OLD_BACKUP_TIMER OLD_BACKUP_RETIRE_AFTER
-  BACKUP BACKUP_SHARE BACKUP_PASSWORD BACKUP_SECONDARY NOTIFY_URL NOTIFY_TOKEN
+  BACKUP BACKUP_SHARE BACKUP_PASSWORD BACKUP_OFFSITE BACKUP_SECONDARY NOTIFY_URL NOTIFY_TOKEN
   UPS_MODE UPS_NAS_HOST UPS_NAS_TYPE UPS_NAME UPS_USER UPS_PASSWORD UPS_SHUTDOWN_AFTER)
 
 wizard_adopt() {
@@ -118,14 +118,7 @@ wizard_adopt() {
       have_tty || break
     done
     BACKUP_SECONDARY=$keep_secondary
-    if [[ -n $BACKUP_SECONDARY ]]; then
-      local shown=${BACKUP_SECONDARY/:\/\/*@/:\/\/***@}
-      info "Offsite copy: $shown (login filled in)"
-      local keep=yes; ask_yn keep "Keep this offsite copy?"
-      [[ $keep == yes ]] || BACKUP_SECONDARY=""
-    else
-      ask_secret BACKUP_SECONDARY "Offsite copy: restic repository URL (blank = none)"
-    fi
+    wizard_offsite
   fi
 
   NOTIFY_URL=$keep_notify

@@ -72,9 +72,13 @@ BACKUP_KEEP_WEEKLY="4"
 BACKUP_KEEP_MONTHLY="3"
 BACKUP_MAX_SIZE="20G"              # if exceeded: keep fewer old copies, then alert
 BACKUP_INCLUDE_PLEX_METADATA="no"  # Plex's metadata/thumbnails (can be tens of GB; rebuilt anyway)
-# Optional second copy on another server over SSH (e.g. nova over Tailscale). Set it
-# up there with the command `sudo nebula backup key` prints.
+# Optional second (offsite) copy. BACKUP_OFFSITE=nova: the backup step connects to nova
+# (you type its SSH and sudo passwords), makes this server's space and login there and
+# fills in BACKUP_SECONDARY. Or set BACKUP_SECONDARY yourself: an sftp: target (set it up
+# there with the command `sudo nebula backup key` prints) or any restic repository address.
+BACKUP_OFFSITE=""                  # nova | sftp | url | none
 BACKUP_SECONDARY=""                # e.g. sftp:nebula-backup@nova:/srv/nebula-backups/<this server>
+NOVA_PUBLIC="100.86.28.69:8000"    # nova's backup server, as the servers reach it (Tailscale)
 
 # ---- UPS (Network UPS Tools) ------------------------------------------------
 # Shut the server down cleanly before a UPS battery runs flat.

@@ -87,6 +87,18 @@ load_config() {
   derive_config
 }
 
+# conf_set VAR VALUE – change VAR in nebula.conf everywhere it is set (else add it)
+conf_set() {
+  local old_umask; old_umask="$(umask)"; umask 077
+  NEBULA_LINE="$1=$(printf %q "$2")" awk -v var="$1" '
+    BEGIN { l = ENVIRON["NEBULA_LINE"] }
+    index($0, var "=") == 1 { print l; done = 1; next }
+    { print }
+    END { if (!done) print l }' "$NEBULA_CONF" >"$NEBULA_CONF.new"
+  umask "$old_umask"
+  chmod 600 "$NEBULA_CONF.new"; mv "$NEBULA_CONF.new" "$NEBULA_CONF"
+}
+
 # Values computed from the config, exported for the python engine.
 derive_config() {
   set -a

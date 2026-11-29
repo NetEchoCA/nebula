@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # nebula offsite – keep other servers' restic backups on nova (TrueNAS + rest-server).
 #
-# Run it on any laptop that has SSH key access to nova. It asks for your sudo password
-# on nova and needs nothing else on the laptop: the logins live on nova, root-only.
+# nebula's backup step runs it on the new server itself (after Tailscale is up), and you
+# can also run it on a laptop. It logs in to nova with an SSH key, or with nova's SSH password
+# typed once. It asks for the sudo password on nova, and it keeps neither. The logins live
+# on nova, root-only.
 #
 #   curl -fsSL https://nebula.netecho.ca/offsite.sh | bash -s -- add alex-server
 #   curl -fsSL https://nebula.netecho.ca/offsite.sh | bash -s -- list
@@ -15,10 +17,11 @@
 # snapshot task too if nova doesn't have them yet. NAME is the server's hostname in
 # lower case.
 #
-# Settings (env): NOVA_SSH (user@host; default netecho@192.168.1.2, then netecho@100.86.28.69),
+# Settings (env): NOVA_SSH (user@host; default netecho@100.86.28.69, then netecho@192.168.1.2),
 # NOVA_PUBLIC (address the servers use, default 100.86.28.69:8000), NOVA_DATASET
 # (default Storage/backup/nebula), NOVA_APP (default nebula-backups), OFFSITE_PASSWORD
-# (with add: an existing login's password, to keep it instead of making a new one).
+# (with add: an existing login's password, to keep it instead of making a new one),
+# OFFSITE_URL_FILE (with add/url: write the address there for nebula instead of the clipboard).
 set -euo pipefail
 
 NOVA_PUBLIC=${NOVA_PUBLIC:-100.86.28.69:8000}
@@ -214,14 +217,42 @@ esac
 REMOTE
 }
 
-# ---------------------------------------------------------------- runs on the laptop
-pick_host() {
-  local h
-  if [[ -n ${NOVA_SSH:-} ]]; then echo "$NOVA_SSH"; return; fi
-  for h in netecho@192.168.1.2 netecho@100.86.28.69; do
-    if ssh -o BatchMode=yes -o ConnectTimeout=6 "$h" true 2>/dev/null; then echo "$h"; return; fi
+# ---------------------------------------------------------------- runs on the laptop (or the server)
+# One SSH connection to nova is opened (with a key, or by typing the password once) and
+# every later step goes through it.
+SSH_DIR="" NOVA_HOST=""
+ssh_nova() { ssh -o ControlPath="$SSH_DIR/c" -o ControlMaster=no -o BatchMode=yes "$NOVA_HOST" "$@"; }
+close_ssh() {
+  if [[ -n $SSH_DIR ]]; then
+    [[ -n $NOVA_HOST ]] && ssh -o ControlPath="$SSH_DIR/c" -O exit "$NOVA_HOST" >/dev/null 2>&1
+    rm -rf -- "$SSH_DIR"
+  fi
+  return 0
+}
+open_ssh() {   # sets NOVA_HOST
+  local h hosts=(netecho@100.86.28.69 netecho@192.168.1.2) reachable=()
+  [[ -n ${NOVA_SSH:-} ]] && hosts=("$NOVA_SSH")
+  # running under sudo: use the forwarded key of the person who ran sudo (ssh -A), if any
+  if [[ -z ${SSH_AUTH_SOCK:-} && -n ${SUDO_USER:-} && $EUID -eq 0 ]]; then
+    SSH_AUTH_SOCK=$(find /tmp -maxdepth 2 -type s -path '/tmp/ssh-*/agent.*' -user "$SUDO_USER" 2>/dev/null | head -1)
+    [[ -n $SSH_AUTH_SOCK ]] && export SSH_AUTH_SOCK
+  fi
+  SSH_DIR=$(mktemp -d); trap close_ssh EXIT
+  local opts=(-o ControlPath="$SSH_DIR/c" -o ControlMaster=yes -o ControlPersist=300
+    -o ConnectTimeout=8 -o StrictHostKeyChecking=accept-new -o ServerAliveInterval=15 -fN)
+  for h in "${hosts[@]}"; do
+    timeout 6 bash -c ": </dev/tcp/${h#*@}/22" 2>/dev/null || continue
+    reachable+=("$h")
+    if ssh "${opts[@]}" -o BatchMode=yes "$h" >/dev/null 2>&1; then NOVA_HOST=$h; return 0; fi
   done
-  die "Can't reach nova with an SSH key (tried netecho@192.168.1.2 and netecho@100.86.28.69). Copy this laptop's key there first: ssh-copy-id netecho@192.168.1.2"
+  ((${#reachable[@]})) || die "Can't reach nova on port 22 (tried ${hosts[*]}). If this machine is on someone else's Tailscale account, allow it to reach nova on tcp:22 in the ACL for now."
+  { : </dev/tty; } 2>/dev/null || die "No SSH key for nova here and no keyboard to type its password: run this in a terminal."
+  h=${reachable[0]}
+  printf 'Connecting to nova as %s – type its SSH password (not saved):\n' "${h%@*}" >/dev/tty
+  if ssh "${opts[@]}" -o PreferredAuthentications=keyboard-interactive,password -o NumberOfPasswordPrompts=3 "$h" </dev/tty >/dev/null; then
+    NOVA_HOST=$h; return 0
+  fi
+  die "Couldn't log in to nova as ${h%@*}"
 }
 
 main() {
@@ -232,13 +263,13 @@ main() {
     -h | --help | help) usage 0 ;;
     *) usage ;;
   esac
-  local host pw="" url="" line rc=0 preset=""
-  host=$(pick_host)
-  if ! ssh -o BatchMode=yes "$host" 'sudo -n true' 2>/dev/null; then
+  local pw="" url="" line rc=0 preset=""
+  open_ssh
+  if ! ssh_nova 'sudo -n true' 2>/dev/null; then
     { exec 3</dev/tty; } 2>/dev/null || die "Needs your sudo password on nova: run this in a terminal (not from a script with no keyboard)."
-    printf 'sudo password for %s on nova: ' "${host%@*}" >/dev/tty
+    printf 'sudo password for %s on nova (not saved): ' "${NOVA_HOST%@*}" >/dev/tty
     IFS= read -rs pw <&3; printf '\n' >/dev/tty; exec 3<&-
-    printf '%s\n' "$pw" | ssh -o BatchMode=yes "$host" "sudo -k -S -p '' true" 2>/dev/null || die "nova didn't accept that sudo password"
+    printf '%s\n' "$pw" | ssh_nova "sudo -k -S -p '' true" 2>/dev/null || die "nova didn't accept that sudo password"
   fi
   [[ -n ${OFFSITE_PASSWORD:-} ]] && preset="OFFSITE_PASSWORD=$(printf %q "$OFFSITE_PASSWORD")"
   local args; args=$(printf '%q ' "$NOVA_DATASET" "$NOVA_APP" "$NOVA_PUBLIC" "$cmd" "$@")
@@ -248,13 +279,19 @@ main() {
   while IFS= read -r line; do
     if [[ $line == '@@URL '* ]]; then url=${line#@@URL }; else printf '%s\n' "$line"; fi
   done < <({ [[ -n $pw ]] && printf '%s\n' "$pw"; printf '%s\n' "$preset"; remote_script; } \
-    | ssh -o BatchMode=yes "$host" "$sudo_cmd" 2>&1)
+    | ssh_nova "$sudo_cmd" 2>&1)
   wait $! || rc=$?
   pw=""
   ((rc == 0)) || exit "$rc"
 
   [[ -n $url ]] || exit 0
   local name=$1
+  if [[ -n ${OFFSITE_URL_FILE:-} ]]; then
+    # called by nebula's backup step: hand the address over in a root-only file
+    (umask 077; printf '%s\n' "$url" >"$OFFSITE_URL_FILE")
+    printf '\nOffsite address for %s: %s\n' "$name" "$(mask_url "$url")"
+    exit 0
+  fi
   if copy_clip "$url"; then
     printf '\nOffsite address for %s copied to the clipboard:\n   %s\n' "$name" "$(mask_url "$url")"
     printf 'Paste it when the nebula wizard asks for the offsite copy (it is not shown as you paste).\n'
@@ -268,14 +305,19 @@ main() {
   if [[ $cmd == add ]]; then
     local tip=""
     command -v tailscale >/dev/null && tip=$(tailscale ip -4 "$name" 2>/dev/null | head -1 || true)
-    cat <<EOF
-
-Tailscale: $name must be allowed to reach nova on port 8000 (and nothing else; skip what is already there).
-In the Tailscale admin console > Access controls:
-  - in "hosts", add:   "$name": "${tip:-<its Tailscale IP, from: tailscale ip -4 $name>}",
-  - in the grant whose dst is ["nova", "192.168.1.2"] and ip ["tcp:8000"], add "$name" to "src".
-EOF
+    offsite_acl_help "$name" "$tip"
   fi
+}
+
+offsite_acl_help() {   # NAME [TAILSCALE_IP]
+  cat <<EOF
+
+Tailscale: $1 must be allowed to reach nova on port 8000 (and nothing else; skip what is already there).
+In the Tailscale admin console > Access controls:
+  - in "hosts", add:   "$1": "${2:-<its Tailscale IP, from: tailscale ip -4 $1>}",
+  - in the grant whose dst is ["nova", "192.168.1.2"] and ip ["tcp:8000"], add "$1" to "src".
+If you opened tcp:22 to nova for this setup, take it out again.
+EOF
 }
 
 main "$@"

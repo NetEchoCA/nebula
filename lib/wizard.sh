@@ -26,7 +26,7 @@ WIZARD_VARS=(
   OPENVPN_USER OPENVPN_PASSWORD SERVER_COUNTRIES
   USENET_HOST USENET_PORT USENET_SSL USENET_USERNAME USENET_PASSWORD USENET_CONNECTIONS
   NZBGEEK_API_KEY PROWLARR_INDEXERS
-  BACKUP BACKUP_SHARE BACKUP_PASSWORD BACKUP_SECONDARY
+  BACKUP BACKUP_SHARE BACKUP_PASSWORD BACKUP_OFFSITE BACKUP_SECONDARY
   UPS_MODE UPS_NAS_HOST UPS_NAS_TYPE UPS_NAME UPS_USER UPS_PASSWORD UPS_SHUTDOWN_AFTER
   NOTIFY_URL NOTIFY_TOKEN NPM_EMAIL NPM_PASSWORD DOCKERMGR_WEB_USER DOCKERMGR_WEB_PASSWORD SERVER_LABEL BASE_DOMAIN DOMAIN CLOUDFLARE_DNS_API_TOKEN DOCKERMGR_WEB DOCKERMGR_WEB_REPO DOCKERMGR_WEB_TOKEN
   TAILSCALE TS_AUTHKEY TS_ADVERTISE_ROUTES TS_API_KEY TS_SSH
@@ -242,21 +242,52 @@ wizard_backup() {
   fi
   warn "Keep the backup password somewhere safe (e.g. your password manager): a restore asks for it, and it can't be recovered."
 
-  local host=""
-  if [[ ${BACKUP_SECONDARY:-} == sftp:* ]]; then host="${BACKUP_SECONDARY#sftp:}"; host="${host#*@}"; host="${host%%:*}"; fi
-  ask host "Also keep a second copy on another server over SSH/Tailscale? Its name, e.g. nova (blank = no)" "$host"
-  if [[ -n $host ]]; then
-    local ruser="nebula-backup" rdir="/srv/nebula-backups"
-    if [[ ${BACKUP_SECONDARY:-} == sftp:* ]]; then
-      ruser="${BACKUP_SECONDARY#sftp:}"; ruser="${ruser%%@*}"
-      rdir="${BACKUP_SECONDARY#*:*:}"; rdir="${rdir%/*}"
-    fi
-    ask rdir "Folder on $host for the copies" "$rdir"
-    BACKUP_SECONDARY="sftp:$ruser@$host:${rdir%/}/${SERVER_HOSTNAME:-$(hostname -s)}"
-    info "After setup, \`sudo nebula backup key\` prints the one command to run on $host to accept the copies."
-  else
-    BACKUP_SECONDARY=""
-  fi
+  wizard_offsite
+}
+
+# The second (offsite) copy: on nova, on another server over SFTP, or a restic address you have.
+wizard_offsite() {
+  local name=${SERVER_HOSTNAME:-$(hostname -s)} pick def=1 nova=${NOVA_PUBLIC:-100.86.28.69:8000}
+  name=${name,,}
+  case ${BACKUP_SECONDARY:-} in
+    '') [[ ${BACKUP_OFFSITE:-} == nova ]] && def=2 ;;
+    rest:*@"$nova"/*) def=2 ;;
+    sftp:*) def=3 ;;
+    *) def=4 ;;
+  esac
+  tprintf '    1) no second copy\n'
+  tprintf '    2) on nova (set up near the end of the install: you type nova'"'"'s SSH and sudo passwords)\n'
+  tprintf '    3) on another server over SSH (SFTP)\n'
+  tprintf '    4) a restic repository address I already have\n'
+  ask pick "Second (offsite) copy" "$def"
+  case $pick in
+    2)
+      BACKUP_OFFSITE=nova
+      if [[ ${BACKUP_SECONDARY:-} == rest:*@"$nova"/* ]]; then
+        info "Keeping the copy on nova: $(mask_url "$BACKUP_SECONDARY")"
+      else
+        BACKUP_SECONDARY=""
+        info "Near the end, nebula connects to nova over Tailscale and makes $name's space and login there."
+        info "This server must be able to reach nova on tcp:22 then (Tailscale ACL) and on tcp:8000 afterwards."
+      fi ;;
+    3)
+      BACKUP_OFFSITE=sftp
+      local host="" ruser="nebula-backup" rdir="/srv/nebula-backups"
+      if [[ ${BACKUP_SECONDARY:-} == sftp:* ]]; then
+        host="${BACKUP_SECONDARY#sftp:}"; host="${host#*@}"; host="${host%%:*}"
+        ruser="${BACKUP_SECONDARY#sftp:}"; ruser="${ruser%%@*}"
+        rdir="${BACKUP_SECONDARY#*:*:}"; rdir="${rdir%/*}"
+      fi
+      ask host "That server's name or address" "${host:-nova}"
+      ask rdir "Folder on $host for the copies" "$rdir"
+      BACKUP_SECONDARY="sftp:$ruser@$host:${rdir%/}/${SERVER_HOSTNAME:-$(hostname -s)}"
+      info "After setup, \`sudo nebula backup key\` prints the one command to run on $host to accept the copies." ;;
+    4)
+      BACKUP_OFFSITE=url
+      [[ ${BACKUP_SECONDARY:-} == sftp:* ]] && BACKUP_SECONDARY=""
+      ask_secret BACKUP_SECONDARY "restic repository address, e.g. rest:http://user:pass@host:8000/name/ (hidden)" ;;
+    *) BACKUP_OFFSITE=none BACKUP_SECONDARY="" ;;
+  esac
 }
 
 wizard_ups() {
