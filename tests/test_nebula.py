@@ -599,8 +599,10 @@ class NasProbeTests(EngineTest):
 
     def test_folder_list_kept_short(self):
         n = load_engine(self.tmp)
-        self.assertEqual(n._some(["a", "b"]), "a, b")
-        self.assertEqual(n._some([str(i) for i in range(100)]), "0, 1, 2, 3, 4, 5, … (94 more)")
+        self.assertEqual(n._share_line("downloads", ["sabnzbd"]), "downloads\tsabnzbd")
+        self.assertEqual(n._share_line("movies", [f"Film {i} (2001)" for i in range(147)]), "movies\t147 folders")
+        self.assertEqual(n._share_line("media", ["Movies", "TV"] + [f"x{i}" for i in range(9)]), "media\t11 folders – has Movies, TV")
+        self.assertEqual(n._share_line("empty", []), "empty\t(empty)")
 
     def test_guess_multi_layout(self):
         n = load_engine(self.tmp)

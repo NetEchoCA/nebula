@@ -1943,11 +1943,15 @@ def smb_list(host: str, share: str, auth: str, folder: str = "") -> list[str]:
     return parse_smb_dirs(out) if rc == 0 else []
 
 
-def _some(names: list[str], n: int = 6) -> str:
-    """A few folder names for the wizard, not a whole movie library."""
-    if len(names) <= n + 2:
-        return ", ".join(names) or "(empty)"
-    return ", ".join(names[:n]) + f", … ({len(names) - n} more)"
+def _share_line(share: str, names: list[str], n: int = 5) -> str:
+    """One line per share for the wizard: "share<TAB>what's in it". A short list is shown as is;
+    a long one (a movie library) as a count, plus the folders nebula recognises, if any."""
+    if len(names) <= n:
+        return f"{share}\t{', '.join(names) or '(empty)'}"
+    known = {w for names_ in NAS_SYNONYMS.values() for w in names_} | set(NAS_DOWNLOADS) | NAS_CONTAINERS
+    hits = [d for d in names if _norm(d) in known]
+    more = f" – has {', '.join(hits[:n])}" if hits else ""
+    return f"{share}\t{len(names)} folders{more}"
 
 
 def cmd_smb_layout(host: str, share: str, auth: str) -> None:
@@ -1955,7 +1959,7 @@ def cmd_smb_layout(host: str, share: str, auth: str) -> None:
     top = smb_list(host, share, auth)
     sub = {d: smb_list(host, share, auth, d) for d in top if _norm(d) in NAS_CONTAINERS and '"' not in d}
     layout = guess_nas_layout(top, sub)
-    kv = {"PROBE_DIRS": _some(top)}
+    kv = {"PROBE_DIRS": _share_line(share, top)}
     for cat, (path, found) in layout.items():
         kv[f"PROBE_{cat.upper()}"] = path
         kv[f"PROBE_{cat.upper()}_FOUND"] = int(found)
@@ -2002,8 +2006,8 @@ def cmd_smb_layout_multi(host: str, auth: str, pairs: list[str]) -> None:
         top = smb_list(host, share, auth)
         sub = {t: smb_list(host, share, auth, t) for t in top if _norm(t) in NAS_CONTAINERS | set(NAS_DOWNLOADS) and '"' not in t}
         shares.append((share, d or share, top, sub))
-        dirs.append(f"{share}: {_some(top)}")
-    kv = {"PROBE_DIRS": "; ".join(dirs)}
+        dirs.append(_share_line(share, top))
+    kv = {"PROBE_DIRS": "\n".join(dirs)}
     for cat, (path, found) in guess_multi_layout(shares).items():
         kv[f"PROBE_{cat.upper()}"] = path
         kv[f"PROBE_{cat.upper()}_FOUND"] = int(found)

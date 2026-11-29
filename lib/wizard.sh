@@ -61,6 +61,13 @@ _mp_for_share() {   # /mnt/nas/<share>, or the mountpoint already configured for
   printf '/mnt/nas/%s' "$(tr '[:upper:]' '[:lower:]' <<<"$share" | tr -c 'a-z0-9._-' '-' | sed 's/-*$//')"
 }
 
+_show_share_lines() {   # "share<TAB>contents" lines from the probe, one per share
+  local name what
+  while IFS=$'\t' read -r name what; do
+    [[ -n $name ]] && tprintf '  %s%-12s%s %s\n' "$C_BOLD" "$name" "$C_RESET" "$what"
+  done <<<"$1"
+}
+
 _ensure_smbclient() {
   command -v smbclient >/dev/null 2>&1 && return 0
   info "Installing the SMB client so the wizard can look at your NAS (one moment)..."
@@ -203,14 +210,14 @@ wizard_nas() {
     for sh in "${picked[@]}"; do dirs+=("$(basename "$(_mp_for_share "$sh")")"); pairs+=("$sh=${dirs[-1]}"); done
     eval "$(nebula_py smb-layout-multi "$NAS_HOST" "$auth" "${pairs[@]}")"
     [[ -n $auth && $auth != - ]] && rm -f "$auth"
-    tprintf '\n  In those shares: %s\n' "${PROBE_DIRS:-(empty)}"
+    tprintf '\n'; _show_share_lines "$PROBE_DIRS"
     info "With separate shares the apps can't hardlink a finished download into the library, so it's copied (double the space until the download is deleted)."
     tprintf '  Folders are relative to %s (the shares are %s).\n' "$MEDIA_ROOT" "$(printf '%s ' "${dirs[@]}" | sed 's/ $//')"
   else
     MEDIA_ROOT="$(_mp_for_share "$media")"
     eval "$(nebula_py smb-layout "$NAS_HOST" "$media" "$auth")"
     [[ -n $auth && $auth != - ]] && rm -f "$auth"
-    tprintf '\n  Folders in //%s/%s: %s\n' "$NAS_HOST" "$media" "${PROBE_DIRS:-(empty)}"
+    tprintf '\n'; _show_share_lines "$PROBE_DIRS"
   fi
   tprintf '  Press Enter to accept each one, or type a different folder (it is created if missing):\n'
   local label var found
