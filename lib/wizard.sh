@@ -547,7 +547,7 @@ wizard_weather() {
   info "The dashboard can show the local weather (Open-Meteo, no account needed)."
   local q="${WEATHER_LABEL:-}" pick i n GEO_N=0
   while true; do
-    ask q "Town for the weather, e.g. Woodstock (blank = no weather)" "$q"
+    ask q "Town for the weather, e.g. London or London, Ontario (blank = no weather)" "$q"
     if [[ -z $q ]]; then WEATHER_LABEL="" WEATHER_LAT="" WEATHER_LON=""; return 0; fi
     [[ $q == "${WEATHER_LABEL:-}" && -n ${WEATHER_LAT:-} ]] && return 0      # unchanged
     GEO_N=0; eval "$(nebula_py geocode "$q" 2>/dev/null)" || GEO_N=0

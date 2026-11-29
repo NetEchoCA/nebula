@@ -2127,13 +2127,45 @@ def cmd_smb_layout_multi(host: str, auth: str, pairs: list[str]) -> None:
     print(_sh(**kv), end="")
 
 
-def cmd_geocode(query: str) -> None:
-    """For the wizard: up to 5 places matching a town or postal code (Open-Meteo, no key),
-    as GEO_N plus GEO_<i>_DESC / _NAME / _LAT / _LON."""
-    base = env("OPEN_METEO_GEO_BASE", "https://geocoding-api.open-meteo.com")
-    q = urllib.parse.urlencode({"name": query, "count": 5, "language": "en", "format": "json"})
+def _geo_search(base: str, name: str, count: int) -> list[dict]:
+    q = urllib.parse.urlencode({"name": name, "count": count, "language": "en", "format": "json"})
     st, body = http("GET", f"{base}/v1/search?{q}", timeout=15)
-    found = (body.get("results") or []) if st == 200 and isinstance(body, dict) else []
+    return (body.get("results") or []) if st == 200 and isinstance(body, dict) else []
+
+
+def _geo_matches(r: dict, region: str) -> bool:
+    region = region.lower()
+    return any(str(r.get(k) or "").lower().startswith(region)
+               for k in ("admin1", "admin2", "country", "country_code"))
+
+
+def geocode(query: str, show: int = 8) -> list[dict]:
+    """Places matching a town, optionally narrowed by province/state/country:
+    "London", "London, Ontario", "London Ontario", "London ON", "London, Canada"."""
+    base = env("OPEN_METEO_GEO_BASE", "https://geocoding-api.open-meteo.com")
+    query = " ".join(query.split())
+    if "," in query:
+        town, region = (x.strip() for x in query.split(",", 1))
+        tries = [(town, region)]
+    else:
+        # no comma: "London Ontario" may be town + region, or a two-word town ("Port Hope")
+        words = query.split(" ")
+        tries = [(query, "")] + [(" ".join(words[:i]), " ".join(words[i:])) for i in range(len(words) - 1, 0, -1)]
+    for town, region in tries:
+        if len(town) < 2:
+            continue
+        found = _geo_search(base, town, 50 if region else show)
+        if region:
+            found = [r for r in found if _geo_matches(r, region)]
+        if found:
+            return found[:show]
+    return []
+
+
+def cmd_geocode(query: str) -> None:
+    """For the wizard: the places matching a town (Open-Meteo, no key), as GEO_N plus
+    GEO_<i>_DESC / _NAME / _LAT / _LON."""
+    found = geocode(query)
     kv: dict = {"GEO_N": len(found)}
     for i, r in enumerate(found, 1):
         kv[f"GEO_{i}_DESC"] = ", ".join(str(x) for x in (r.get("name"), r.get("admin1"), r.get("country")) if x)

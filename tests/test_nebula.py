@@ -312,7 +312,14 @@ class FakeGeo(BaseHTTPRequestHandler):
         q = parse_qs(urlparse(self.path).query)
         res = [{"name": "Woodstock", "admin1": "Ontario", "country": "Canada", "latitude": 43.130554, "longitude": -80.746666},
                {"name": "Woodstock", "admin1": "Illinois", "country": "United States", "latitude": 42.31, "longitude": -88.45}]
-        body = json.dumps({"results": res} if q.get("name") == ["Woodstock"] else {}).encode()
+        if q.get("name") == ["London"]:
+            res = [{"name": "London", "admin1": "England", "country": "United Kingdom", "country_code": "GB",
+                    "latitude": 51.5085, "longitude": -0.1257},
+                   {"name": "London", "admin1": "Ontario", "country": "Canada", "country_code": "CA",
+                    "latitude": 42.9834, "longitude": -81.233}]
+        elif q.get("name") != ["Woodstock"]:
+            res = []
+        body = json.dumps({"results": res} if res else {}).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
@@ -333,6 +340,10 @@ class GeocodeTests(EngineTest):
             r = subprocess.run(["bash", "-c", out.getvalue() + 'echo "$GEO_N|$GEO_1_DESC|$GEO_1_LAT|$GEO_1_LON|$GEO_2_DESC"'],
                                capture_output=True, text=True)
             self.assertEqual(r.stdout.strip(), "2|Woodstock, Ontario, Canada|43.1306|-80.7467|Woodstock, Illinois, United States")
+            for q in ("London Ontario", "London, Ontario", "London ON", "London, Canada"):
+                self.assertEqual([(r["admin1"], r["latitude"]) for r in n.geocode(q)], [("Ontario", 42.9834)], q)
+            self.assertEqual(len(n.geocode("London")), 2)          # both, to pick from
+            self.assertEqual(n.geocode("London, Narnia"), [])
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
                 n.cmd_geocode("Nowhereville")
