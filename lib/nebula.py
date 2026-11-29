@@ -354,6 +354,8 @@ def write_generated(path: Path, content: str, mode: int = 0o644, owner: tuple[in
                 save()
             return False
         if key in idx and _sha(cur) != idx[key]:          # edited by hand: keep it
+            if idx[key] == new:
+                return False         # nebula has nothing new for this file: just keep the edit
             side = path.with_name(path.name + ".nebula-new")
             if write_if_changed(side, content, mode):
                 chown(side)
@@ -1849,7 +1851,7 @@ def homepage_services() -> list:
         else:
             href = f"http://{env('HOST_IP', 'localhost')}:{port}"
         groups["Infrastructure"].insert(0, {"Docker Manager": {
-            "icon": "docker.png", "href": href, "description": "Start, stop and update apps",
+            "icon": "docker-engine.png", "href": href, "description": "Start, stop and update apps",
             "siteMonitor": f"http://{env('HOST_IP', 'localhost')}:{port}/login"}})
     return [{g: items} for g, items in groups.items() if items]
 

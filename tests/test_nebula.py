@@ -299,6 +299,8 @@ class HomepageTests(EngineTest):
         self.assertTrue(n.write_generated(f, "v1\n"))
         self.assertTrue(n.write_generated(f, "v2\n"))              # untouched: nebula updates it
         f.write_text("my edit\n")                                  # changed by hand (e.g. VS Code)
+        self.assertFalse(n.write_generated(f, "v2\n"))              # nebula unchanged: nothing to offer
+        self.assertFalse((self.tmp / "app" / "compose.yml.nebula-new").exists())
         self.assertFalse(n.write_generated(f, "v3\n"))
         self.assertEqual(f.read_text(), "my edit\n")
         self.assertEqual((self.tmp / "app" / "compose.yml.nebula-new").read_text(), "v3\n")
