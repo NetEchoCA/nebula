@@ -1170,6 +1170,8 @@ def wire_plex() -> None:
             ("TV Shows", "show", "tv.plex.agents.series", "Plex TV Series", "LIB_TV"),
             ("Music", "artist", "tv.plex.agents.music", "Plex Music", "LIB_MUSIC")]
     for name, typ, agent, scanner, var in libs:
+        if not env(var):            # left out in the wizard (e.g. no music)
+            continue
         path = f"/data/{env(var)}".rstrip("/")
         if path in have:
             continue
@@ -1394,6 +1396,8 @@ def wire_jellyfin() -> None:
     _, folders = http("GET", base + "/Library/VirtualFolders", headers=tok)
     have = {loc.rstrip("/") for f in (folders or []) for loc in f.get("Locations", [])} if isinstance(folders, list) else set()
     for name, ctype, var in (("Movies", "movies", "LIB_MOVIES"), ("Shows", "tvshows", "LIB_TV"), ("Music", "music", "LIB_MUSIC")):
+        if not env(var):            # left out in the wizard (e.g. no music)
+            continue
         path = f"/data/{env(var)}".rstrip("/")
         if path in have:
             continue
@@ -1937,12 +1941,19 @@ def smb_list(host: str, share: str, auth: str, folder: str = "") -> list[str]:
     return parse_smb_dirs(out) if rc == 0 else []
 
 
+def _some(names: list[str], n: int = 6) -> str:
+    """A few folder names for the wizard, not a whole movie library."""
+    if len(names) <= n + 2:
+        return ", ".join(names) or "(empty)"
+    return ", ".join(names[:n]) + f", … ({len(names) - n} more)"
+
+
 def cmd_smb_layout(host: str, share: str, auth: str) -> None:
     """For the wizard: prints PROBE_DIRS plus PROBE_<CAT> / PROBE_<CAT>_FOUND for each category."""
     top = smb_list(host, share, auth)
     sub = {d: smb_list(host, share, auth, d) for d in top if _norm(d) in NAS_CONTAINERS and '"' not in d}
     layout = guess_nas_layout(top, sub)
-    kv = {"PROBE_DIRS": ", ".join(top)}
+    kv = {"PROBE_DIRS": _some(top)}
     for cat, (path, found) in layout.items():
         kv[f"PROBE_{cat.upper()}"] = path
         kv[f"PROBE_{cat.upper()}_FOUND"] = int(found)
@@ -1989,7 +2000,7 @@ def cmd_smb_layout_multi(host: str, auth: str, pairs: list[str]) -> None:
         top = smb_list(host, share, auth)
         sub = {t: smb_list(host, share, auth, t) for t in top if _norm(t) in NAS_CONTAINERS | set(NAS_DOWNLOADS) and '"' not in t}
         shares.append((share, d or share, top, sub))
-        dirs.append(f"{share}: {', '.join(top) or '(empty)'}")
+        dirs.append(f"{share}: {_some(top)}")
     kv = {"PROBE_DIRS": "; ".join(dirs)}
     for cat, (path, found) in guess_multi_layout(shares).items():
         kv[f"PROBE_{cat.upper()}"] = path

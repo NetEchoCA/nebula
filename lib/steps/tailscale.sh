@@ -28,7 +28,7 @@ _ts_self() {
 import json, sys
 d = json.load(sys.stdin); s = d.get("Self") or {}
 f = sys.argv[1]
-v = d.get("BackendState") if f == "BackendState" else s.get(f)
+v = d.get(f) if f in ("BackendState", "Health") else s.get(f)
 print(",".join(v) if isinstance(v, list) else (v or ""))' "$1" 2>/dev/null
 }
 

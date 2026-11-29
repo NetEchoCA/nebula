@@ -255,11 +255,16 @@ step_nas() {
     :
   elif _path_is_live "$MEDIA_ROOT"; then
     [[ -d $MEDIA_ROOT ]] || mkdir -p "$MEDIA_ROOT"
-    nas_create_layout "$MEDIA_ROOT" \
-      "$DL_TORRENTS" "$DL_TORRENTS/tv" "$DL_TORRENTS/movies" "$DL_TORRENTS/music" \
-      "$DL_USENET" "$DL_USENET/incomplete" "$DL_USENET/complete" \
-      "$DL_USENET/complete/tv" "$DL_USENET/complete/movies" "$DL_USENET/complete/music" \
-      "$LIB_MOVIES" "$LIB_TV" "$LIB_MUSIC"
+    # folders left out in the wizard (empty, e.g. no music) aren't made
+    local -a want=()
+    [[ -n ${DL_TORRENTS:-} ]] && want+=("$DL_TORRENTS" "$DL_TORRENTS/tv" "$DL_TORRENTS/movies")
+    [[ -n ${DL_TORRENTS:-} && -n ${LIB_MUSIC:-} ]] && want+=("$DL_TORRENTS/music")
+    [[ -n ${DL_USENET:-} ]] && want+=("$DL_USENET" "$DL_USENET/incomplete" "$DL_USENET/complete"
+                                      "$DL_USENET/complete/tv" "$DL_USENET/complete/movies")
+    [[ -n ${DL_USENET:-} && -n ${LIB_MUSIC:-} ]] && want+=("$DL_USENET/complete/music")
+    local v
+    for v in LIB_MOVIES LIB_TV LIB_MUSIC; do [[ -n ${!v:-} ]] && want+=("${!v}"); done
+    nas_create_layout "$MEDIA_ROOT" "${want[@]}"
     ok "Media folders ready under $MEDIA_ROOT"
   else
     warn "MEDIA_ROOT $MEDIA_ROOT is offline – folders will be created on the next 'nebula deploy'"

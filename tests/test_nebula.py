@@ -597,6 +597,11 @@ class NasProbeTests(EngineTest):
         self.assertEqual((g["movies"][0], g["tv"][0], g["music"][0]), ("Media/Movies", "Media/Series", "Media/Music"))
         self.assertEqual((g["torrents"], g["usenet"]), (("downloads/torrents", False), ("downloads/usenet", False)))
 
+    def test_folder_list_kept_short(self):
+        n = load_engine(self.tmp)
+        self.assertEqual(n._some(["a", "b"]), "a, b")
+        self.assertEqual(n._some([str(i) for i in range(100)]), "0, 1, 2, 3, 4, 5, … (94 more)")
+
     def test_guess_multi_layout(self):
         n = load_engine(self.tmp)
         # a share each, named after what's in it; the downloads share has its own folders

@@ -52,7 +52,7 @@ mkdir -p "$T/bin"
 cat >"$T/bin/tailscale" <<'EOF'
 #!/bin/sh
 case "$1 $2" in
-  "status --json") printf '{"BackendState":"Running","Self":{"ID":"n1","KeyExpiry":"%s","PrimaryRoutes":[]}}\n' "${FAKE_EXPIRY:-}" ;;
+  "status --json") printf '{"BackendState":"Running","Health":["%s"],"Self":{"ID":"n1","KeyExpiry":"%s","PrimaryRoutes":[]}}\n' "${FAKE_HEALTH:-}" "${FAKE_EXPIRY:-}" ;;
   "ip -4") echo 100.101.102.103 ;;
 esac
 EOF
@@ -66,6 +66,8 @@ check "expiry on: asks to turn it off" "$(grep -q 'Still to do:.*turn off key ex
 check "nova not reachable: port 22 and 8000 listed" "$(grep -q 'Still to do:.*tcp:22 (for the setup).*tcp:8000' <<<"$out" && echo yes)" "yes"
 out="$(FAKE_EXPIRY="" BACKUP_OFFSITE=nova BACKUP_SECONDARY="rest:http://a:b@100.86.28.69:8000/alex-server/" FAKE_OPEN="8000" cl)"
 check "all done: one ok line" "$(grep -c 'all set for alex-server (100.101.102.103)' <<<"$out")" "1"
+out="$(FAKE_HEALTH="Tailscale SSH enabled, but access controls don't allow anyone to access this device." TS_SSH=yes FAKE_EXPIRY="" BACKUP_OFFSITE="" FAKE_OPEN="" cl)"
+check "Tailscale SSH on but not allowed: listed" "$(grep -q 'Still to do:.*allow Tailscale SSH' <<<"$out" && echo yes)" "yes"
 out="$(FAKE_EXPIRY="" BACKUP_OFFSITE="" BACKUP_SECONDARY="" FAKE_OPEN="" cl)"
 check "no offsite copy: nova not checked" "$(grep -c 'all set' <<<"$out")" "1"
 

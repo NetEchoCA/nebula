@@ -219,8 +219,14 @@ wizard_nas() {
     local pv="PROBE_${label##*:}" pf="PROBE_${label##*:}_FOUND"
     found="(will be created)"; [[ ${!pf} == 1 ]] && found="(found)"
     printf -v "$var" '%s' "${!pv}"
+    printf -v "NAS_GUESS_$var" '%s' "${!pv}"          # offered again if an app needs it later
+    local optional=0; [[ $var != LIB_MOVIES && $var != LIB_TV ]] && optional=1
+    # music nobody has yet: leave it out unless asked for
+    if ((optional)) && [[ $var == LIB_MUSIC && ${!pf} != 1 ]]; then printf -v "$var" none; found="(not found)"; fi
+    ((optional)) && found+=" (none = leave out)"
     while true; do
       ask "$var" "  ${label%%:*} $found"
+      if ((optional)) && [[ ${!var,,} == none || ${!var} == - ]]; then printf -v "$var" ''; break; fi
       [[ $spread == yes ]] || break
       [[ " ${dirs[*]} " == *" ${!var%%/*} "* ]] && break
       warn "That isn't inside one of the shares ($(printf '%s ' "${dirs[@]}" | sed 's/ $//')) – start it with one of them."
@@ -389,6 +395,9 @@ ts_checklist() {
   while true; do
     local todo=()
     [[ -z "$(_ts_self KeyExpiry)" ]] || todo+=("turn off key expiry")
+    if is_yes "${TS_SSH:-no}" && [[ "$(_ts_self Health)" == *"Tailscale SSH enabled, but access controls"* ]]; then
+      todo+=("allow Tailscale SSH to it in the ACL")
+    fi
     if [[ -n $routes ]] && [[ ",$(_ts_self PrimaryRoutes)," != *",${routes%%,*},"* ]]; then todo+=("approve the route $routes"); fi
     if [[ ${BACKUP_OFFSITE:-} == nova ]]; then
       [[ -n ${BACKUP_SECONDARY:-} ]] || tcp_open "$nova_ip" 22 || todo+=("let it reach nova on tcp:22 (for the setup)")
@@ -399,8 +408,8 @@ ts_checklist() {
     shown=1
     tprintf '  %sStill to do:%s %s\n' "$C_YELLOW" "$C_RESET" "$(printf '%s; ' "${todo[@]}" | sed 's/; $//')"
     have_tty || { warn "Tailscale admin console still needs: ${todo[*]}"; return 0; }
-    ans=""; ask ans "Press Enter to check again once that's done (or type skip)" ""
-    if [[ ${ans,,} == skip ]]; then
+    ans=""; ask ans "Press Enter to check again once that's done (s = skip)" ""
+    if [[ ${ans,,} == s || ${ans,,} == skip ]]; then
       warn "Tailscale admin console not finished (${todo[*]}) – carrying on"; return 0
     fi
   done
@@ -412,6 +421,10 @@ ts_checklist_help() {   # NAME IP ROUTES NOVA_IP NOVA_PORT
     printf '\n  %sIn the Tailscale admin console%s  %shttps://login.tailscale.com/admin%s\n' "$b" "$r" "$c" "$r"
     printf '  - Machines > %s (%s) > ... > %sDisable key expiry%s, so the server never drops off the tailnet.\n' "$1" "${2:-?}" "$b" "$r"
     [[ -n $3 ]] && printf '  - Machines > %s > ... > Edit route settings > turn on %s%s%s.\n' "$1" "$b" "$3" "$r"
+    if is_yes "${TS_SSH:-no}"; then
+      printf '  - Tailscale SSH is on: the ACL'"'"'s "ssh" section must allow it, or nobody can use it.\n'
+      printf '    How: %shttps://tailscale.com/s/ssh-policy%s (plain SSH with your key or password works either way).\n' "$c" "$r"
+    fi
     if [[ ${BACKUP_OFFSITE:-} == nova ]]; then
       printf '  - Access controls, for the offsite copy on nova. Signed in with your own account? Your own\n'
       printf '    grant already covers this, so skip it. Otherwise:\n'
@@ -447,6 +460,25 @@ nova_enroll() {
     warn "This server can't reach nova's backup server ($public) yet. In the Tailscale ACL: add \"$name\": \"${ip:-<its 100.x IP>}\" to \"hosts\" and \"$name\" to the src of nova's tcp:8000 grant. The nightly copy works once that's in."
   fi
   info "If you opened tcp:22 to nova in the Tailscale ACL for this, take it out again now."
+  return 0
+}
+
+# A media folder left out at the NAS questions that a chosen app needs: ask for it now.
+wizard_needed_folders() {
+  [[ -n ${MEDIA_ROOT:-} ]] || return 0
+  local var app label
+  for var in LIB_MUSIC:lidarr:Music DL_TORRENTS:qbittorrent:"Torrent downloads" DL_USENET:sabnzbd:"Usenet downloads"; do
+    app=${var#*:}; label=${app#*:}; app=${app%%:*}; var=${var%%:*}
+    app_enabled "$app" || continue
+    [[ -n ${!var:-} ]] && continue
+    local g="NAS_GUESS_$var"
+    printf -v "$var" '%s' "${!g:-}"
+    while [[ -z ${!var} ]] || [[ ${!var,,} == none ]]; do
+      printf -v "$var" ''
+      ask "$var" "$label folder for $app (relative to $MEDIA_ROOT)"
+      have_tty || break
+    done
+  done
   return 0
 }
 
@@ -676,6 +708,7 @@ run_wizard() {
     [[ $v == yes ]] && sel+=("$a")
   done
   APPS="${sel[*]}"
+  wizard_needed_folders
 
   if app_enabled plex && command -v python3 >/dev/null 2>&1; then
     printf '\n%s-- Plex --%s\n' "$C_BOLD" "$C_RESET" >/dev/tty

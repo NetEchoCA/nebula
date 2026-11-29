@@ -15,7 +15,11 @@ check "picks the media share by default" "$NAS_SHARES" "media=/mnt/nas/media"
 check "media root" "$MEDIA_ROOT" "/mnt/nas/media"
 check "movies found one level down" "$LIB_MOVIES" "Library/Movies"
 check "tv found one level down" "$LIB_TV" "Library/TV Shows"
-check "music not found -> default" "$LIB_MUSIC" "media/music"
+check "music not found -> left out" "$LIB_MUSIC" ""
+APPS="lidarr sonarr"; wizard_needed_folders >/dev/null 2>&1
+check "music app picked later -> music folder asked (guess offered)" "$LIB_MUSIC" "media/music"
+LIB_MUSIC=""; APPS="sonarr"; wizard_needed_folders >/dev/null 2>&1
+check "no music app -> still left out" "$LIB_MUSIC" ""
 check "torrents under Downloads" "$DL_TORRENTS" "Downloads/torrents"
 check "usenet under Downloads" "$DL_USENET" "Downloads/usenet"
 check "photos share not mounted -> no guess" "$NAS_PHOTOS_GUESS" ""
