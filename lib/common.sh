@@ -106,7 +106,8 @@ derive_config() {
   # <app>.<SERVER_LABEL>.<BASE_DOMAIN> unless DOMAIN is given outright
   if [[ -z ${DOMAIN:-} && -n ${SERVER_LABEL:-} ]]; then DOMAIN="$SERVER_LABEL.${BASE_DOMAIN:-netecho.ca}"; fi
   # The admin account's real home (or where useradd will create it)
-  ADMIN_HOME="$(getent passwd "${ADMIN_USER:-}" 2>/dev/null | cut -d: -f6)"
+  ADMIN_HOME=""
+  [[ -n ${ADMIN_USER:-} ]] && ADMIN_HOME="$(getent passwd "$ADMIN_USER" 2>/dev/null | cut -d: -f6 || true)"
   ADMIN_HOME="${ADMIN_HOME:-/home/${ADMIN_USER:-ADMIN_USER_NOT_SET}}"
   DOCKER_ROOT="${DOCKER_ROOT:-$ADMIN_HOME/docker}"
   STACK_DIR="$DOCKER_ROOT"

@@ -176,13 +176,20 @@ _mount_triggers() {
 }
 
 nas_create_layout() {
-  # Only create folders on a live share – never on the local disk underneath.
+  # Only create folders on a live share – never on the local disk underneath. $root may
+  # be one share, or the folder holding several (media spread over a share each).
   local root=$1; shift
-  local d
+  local d; local -a made=()
   for d in "$@"; do
+    if ! _path_is_live "$root/$d"; then
+      warn "$root/$d: its share is offline – it's created on the next 'nebula deploy'"; continue
+    fi
     mkdir -p "$root/$d" 2>/dev/null || { warn "Could not create $root/$d"; continue; }
+    made+=("$root/$d")
   done
-  chown "$PUID:$PGID" "$root" "${@/#/$root/}" 2>/dev/null || true
+  mountpoint -q "$root" && made+=("$root")
+  ((${#made[@]})) && chown "$PUID:$PGID" "${made[@]}" 2>/dev/null
+  return 0
 }
 
 _path_is_live() {

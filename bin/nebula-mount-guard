@@ -159,6 +159,10 @@ dependents_of() {
       src=${m%%>*}; dst=${m#*>}
       if [[ $src == "$mp" || $src == "$mp"/* ]]; then
         printf '%s|%s|%s|%s|%s|%s|%s|%s\n' "$name" "$status" "$pid" "$label" "$err" "$net" "$health" "$dst"
+      elif [[ $mp == "$src"/* ]]; then
+        # the container has the folder holding the share (e.g. /mnt/nas as /data, with
+        # movies, tv and downloads each a share in it): it sees the share at dst/<rest>
+        printf '%s|%s|%s|%s|%s|%s|%s|%s\n' "$name" "$status" "$pid" "$label" "$err" "$net" "$health" "$dst${mp#"$src"}"
       fi
     done
   done <<<"$TABLE"
@@ -263,6 +267,19 @@ stop_dependents() {
   done < <(dependents_of "$mp")
 }
 
+# Does the container (its line in TABLE) use share mountpoint $2 – the share itself, a
+# folder in it, or the folder holding it?
+uses_share() {
+  local mounts=${1##*|} mp=$2 m src
+  IFS=';' read -ra ms <<<"$mounts"
+  for m in "${ms[@]}"; do
+    src=${m%%>*}
+    [[ -n $src ]] || continue
+    if [[ $src == "$mp" || $src == "$mp"/* || $mp == "$src"/* ]]; then return 0; fi
+  done
+  return 1
+}
+
 start_stopped_by_guard() {
   [[ -s $STOPPED_LIST ]] || return 0
   local -a remaining=()
@@ -274,7 +291,7 @@ start_stopped_by_guard() {
     ready=1
     for entry in $NAS_SHARES; do
       mp=${entry#*=}
-      if [[ $line == *"${mp}>"* || $line == *"${mp}/"* ]] && [[ -z ${HEALTHY[$mp]:-} ]]; then ready=0; fi
+      if uses_share "$line" "$mp" && [[ -z ${HEALTHY[$mp]:-} ]]; then ready=0; fi
     done
     if ((ready)); then
       network_parent_ready "$name"

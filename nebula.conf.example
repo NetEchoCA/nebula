@@ -100,8 +100,10 @@ NOTIFY_TOKEN=""                    # only for a protected/self-hosted ntfy serve
 DISK_WARN_PERCENT="90"
 
 # ---- Storage layout ---------------------------------------------------------
-# MEDIA_ROOT is mounted into the media apps as /data. Downloads and library
-# live on the same share so Sonarr/Radarr can hardlink instead of copy.
+# MEDIA_ROOT is mounted into the media apps as /data. Either one share holding
+# library and downloads (best: Sonarr/Radarr hardlink instead of copy), or, when
+# they're a share each (movies, tv, downloads), the folder those shares are mounted
+# in (e.g. /mnt/nas), with paths like movies, tv, downloads/torrents.
 MEDIA_ROOT="/mnt/nas/media"
 LIB_MOVIES="media/movies"          # relative to MEDIA_ROOT
 LIB_TV="media/tv"

@@ -95,12 +95,21 @@ step_tailscale() {
     # shellcheck disable=SC1091
     . /etc/os-release
     local distro=${ID:-debian} codename=${VERSION_CODENAME:-}
-    curl -fsSL "https://pkgs.tailscale.com/stable/$distro/$codename.noarmor.gpg" \
-      -o /usr/share/keyrings/tailscale-archive-keyring.gpg
-    curl -fsSL "https://pkgs.tailscale.com/stable/$distro/$codename.tailscale-keyring.list" \
-      -o /etc/apt/sources.list.d/tailscale.list
+    # the wizard joins Tailscale before the base step, so curl may not be there yet
+    command -v curl >/dev/null 2>&1 || { apt_update; apt_install curl ca-certificates; }
+    if ! curl -fsSL "https://pkgs.tailscale.com/stable/$distro/$codename.noarmor.gpg" \
+           -o /usr/share/keyrings/tailscale-archive-keyring.gpg ||
+       ! curl -fsSL "https://pkgs.tailscale.com/stable/$distro/$codename.tailscale-keyring.list" \
+           -o /etc/apt/sources.list.d/tailscale.list; then
+      warn "Couldn't download Tailscale's package source (no internet?) – then run: sudo nebula deploy --only tailscale"
+      return 0
+    fi
     apt_update
-    apt_install tailscale
+    apt_install tailscale || true
+    if ! command -v tailscale >/dev/null 2>&1; then
+      warn "Tailscale didn't install (see $NEBULA_LOG) – then run: sudo nebula deploy --only tailscale"
+      return 0
+    fi
     ok "Tailscale installed"
   fi
   systemctl enable --now tailscaled >/dev/null 2>&1

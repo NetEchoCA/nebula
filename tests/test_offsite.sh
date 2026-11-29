@@ -42,6 +42,11 @@ out="$(SERVER_HOSTNAME=alex-server backup_enroll_nova 2>&1)"; rc=$?
 check "not set up, says how to finish" "$rc|$(grep -c 'deploy --only backup' <<<"$out")" "1|1"
 check "config untouched" "$(cat "$NEBULA_CONF")" 'BACKUP_SECONDARY=""'
 
+echo "-- Tailscale asked before the admin user exists"
+out="$( (set -eo pipefail; ADMIN_USER="" TAILSCALE=yes TS_ADVERTISE_ROUTES="" DOCKER_ROOT="" SMB_CREDENTIALS_FILE=""; \
+  wizard_tailscale >/dev/null 2>&1; echo "ran|${DOCKER_ROOT:-unset}|${SMB_CREDENTIALS_FILE:-unset}") 2>&1 )"
+check "no crash, no paths filled in under a missing user" "$out" "ran|unset|unset"
+
 echo "-- Tailscale admin-console checklist (fake tailscale)"
 mkdir -p "$T/bin"
 cat >"$T/bin/tailscale" <<'EOF'

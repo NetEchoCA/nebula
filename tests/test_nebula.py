@@ -597,6 +597,22 @@ class NasProbeTests(EngineTest):
         self.assertEqual((g["movies"][0], g["tv"][0], g["music"][0]), ("Media/Movies", "Media/Series", "Media/Music"))
         self.assertEqual((g["torrents"], g["usenet"]), (("downloads/torrents", False), ("downloads/usenet", False)))
 
+    def test_guess_multi_layout(self):
+        n = load_engine(self.tmp)
+        # a share each, named after what's in it; the downloads share has its own folders
+        g = n.guess_multi_layout([("Movies", "movies", ["Action"], {}), ("TV", "tv", [], {}),
+                                  ("downloads", "downloads", ["torrents", "movies", "usenet"], {})])
+        self.assertEqual(g["movies"], ("movies", True))
+        self.assertEqual(g["tv"], ("tv", True))
+        self.assertEqual(g["torrents"], ("downloads/torrents", True))
+        self.assertEqual(g["usenet"], ("downloads/usenet", True))
+        self.assertEqual(g["music"], ("movies/music", False))
+        # no downloads share: a downloads folder inside a share, else a new one in the first share
+        g = n.guess_multi_layout([("films", "films", [], {}), ("data", "data", ["Downloads"], {})])
+        self.assertEqual((g["movies"][0], g["torrents"][0]), ("films", "data/Downloads/torrents"))
+        g = n.guess_multi_layout([("films", "films", [], {}), ("series", "series", [], {})])
+        self.assertEqual((g["tv"][0], g["usenet"]), ("series", ("films/downloads/usenet", False)))
+
     def test_errors_explained(self):
         n = load_engine(self.tmp)
         self.assertIn("rejected", n.smb_error("session setup failed: NT_STATUS_LOGON_FAILURE", "nas"))

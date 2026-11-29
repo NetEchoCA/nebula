@@ -6,12 +6,18 @@ if [[ -n $auth ]] && ! grep -q 'password = right' "$auth"; then
   echo "session setup failed: NT_STATUS_LOGON_FAILURE" >&2; exit 1
 fi
 if [[ $args == *"-L //"* ]]; then
-  printf 'Disk|media|Media share\nDisk|photos|\nDisk|backup$|hidden\nIPC|IPC$|IPC Service (Samba)\nPrinter|hp|printer\n'
+  printf 'Disk|media|Media share\nDisk|photos|\nDisk|movies|\nDisk|tv|\nDisk|downloads|\nDisk|backup$|hidden\nIPC|IPC$|IPC Service (Samba)\nPrinter|hp|printer\n'
   printf 'Server|NAS|NAS server\nWorkgroup|WORKGROUP|NAS\n'
   exit 0
 fi
 ls_line() { printf '  %-36s%4s %8s  Mon Jan  1 12:00:00 2024\n' "$1" "$2" 0; }
-if [[ $args == *'cd "Library"; ls'* ]]; then
+if [[ $args == *"//nas/downloads"*"-c ls"* ]]; then       # a share each (like nova)
+  ls_line . D; ls_line .. D; ls_line "torrents" D; ls_line "usenet" D
+elif [[ $args == *"//nas/movies"*"-c ls"* ]]; then
+  ls_line . D; ls_line .. D; ls_line "Action" D
+elif [[ $args == *"//nas/tv"*"-c ls"* ]]; then
+  ls_line . D; ls_line .. D
+elif [[ $args == *'cd "Library"; ls'* ]]; then
   ls_line . D; ls_line .. D; ls_line "Movies" D; ls_line "TV Shows" D
 elif [[ $args == *"-c ls"* ]]; then
   ls_line . D; ls_line .. D; ls_line "Library" D; ls_line "Downloads" D; ls_line "#recycle" DH

@@ -27,6 +27,19 @@ wizard_nas >/dev/null 2>&1
 check "re-run keeps both shares and their mountpoints" "$NAS_SHARES" "media=/mnt/nas/media photos=/srv/pics"
 check "photos share guessed" "$NAS_PHOTOS_GUESS" "/srv/pics"
 
+# media spread over a share each (like nova): their parent folder becomes /data
+NAS_HOST=nas; SMB_USERNAME=me; SMB_PASSWORD=right; NAS_SHARES="movies=/mnt/nas/movies tv=/mnt/nas/tv downloads=/mnt/nas/downloads"
+wizard_nas >/dev/null 2>&1
+check "a share each: all three mounted" "$NAS_SHARES" "movies=/mnt/nas/movies tv=/mnt/nas/tv downloads=/mnt/nas/downloads"
+check "a share each: media root is their parent" "$MEDIA_ROOT" "/mnt/nas"
+check "a share each: movies = the movies share" "$LIB_MOVIES|$LIB_TV" "movies|tv"
+check "a share each: downloads found inside the downloads share" "$DL_TORRENTS|$DL_USENET" "downloads/torrents|downloads/usenet"
+
+# one media share again (subfolders): unchanged behaviour
+NAS_HOST=nas; SMB_USERNAME=me; SMB_PASSWORD=right; NAS_SHARES="media=/mnt/nas/media"
+wizard_nas >/dev/null 2>&1
+check "one share with subfolders still works" "$MEDIA_ROOT|$LIB_MOVIES|$DL_TORRENTS" "/mnt/nas/media|Library/Movies|Downloads/torrents"
+
 NAS_HOST=nas; SMB_USERNAME=me; SMB_PASSWORD=wrong; NAS_SHARES="old=/mnt/old"
 wizard_nas >/dev/null 2>&1 || true
 check "bad login falls back to manual entry" "$NAS_SHARES" "old=/mnt/old"

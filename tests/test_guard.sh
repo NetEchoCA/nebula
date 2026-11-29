@@ -57,6 +57,19 @@ hasnt "stopped-on-purpose left alone" "$FAKE/docker.log" "docker start lidarr"
 has "VPN child restarted"            "$FAKE/docker.log" "docker restart -t 30 qbittorrent"
 check "everything now running"       "$(cut -d'|' -f1 "$FAKE/c/sonarr" "$FAKE/c/radarr" | sort -u | tr '\n' ' ')" "running "
 
+echo "-- media spread over a share each, apps get their parent folder as /data"
+setup; mkdir -p "$FAKE/nas/movies" "$FAKE/nas/tv"
+sed -i "s#^NAS_SHARES=.*#NAS_SHARES=\"movies=$FAKE/nas/movies tv=$FAKE/nas/tv\"#" "$FAKE/nebula.conf"
+printf '%s\n%s\n' "$FAKE/nas/movies" "$FAKE/nas/tv" >>"$FAKE/mounted"
+printf '11 1 0:1 / / rw - ext4 /dev/vda1 rw\n90 11 0:5 / /data/movies rw - cifs //nas/movies rw\n91 11 0:6 / /data/tv rw - cifs //nas/tv rw\n' >"$FAKE/mountinfo.both"
+printf '11 1 0:1 / / rw - ext4 /dev/vda1 rw\n90 11 0:5 / /data/movies rw - cifs //nas/movies rw\n' >"$FAKE/mountinfo.notv"
+printf 'running|401|||bridge||%s>/data;\n' "$FAKE/nas" >"$FAKE/c/sonarr"; mkdir -p "$FAKE/proc/401"; cp "$FAKE/mountinfo.notv" "$FAKE/proc/401/mountinfo"
+printf 'running|402|||bridge||%s>/data;\n' "$FAKE/nas" >"$FAKE/c/radarr"; mkdir -p "$FAKE/proc/402"; cp "$FAKE/mountinfo.both" "$FAKE/proc/402/mountinfo"
+FIXED_VIEW=both guard
+has "missing tv share seen through the parent folder" "$FAKE/out" "sonarr: /data/tv is 'ext4', not the share"
+has "...so it's restarted"           "$FAKE/docker.log" "docker restart -t 30 sonarr"
+hasnt "the one that sees both is left alone" "$FAKE/docker.log" "docker restart -t 30 radarr"
+
 echo "-- restart doesn't help: alert once"
 setup; echo "$FAKE/share" >>"$FAKE/mounted"; container sonarr running 101 "" bridge "" stale
 FIXED_VIEW=stale guard; FIXED_VIEW=stale guard

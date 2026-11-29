@@ -1949,6 +1949,54 @@ def cmd_smb_layout(host: str, share: str, auth: str) -> None:
     print(_sh(**kv), end="")
 
 
+def guess_multi_layout(shares: list[tuple[str, str, list[str], dict[str, list[str]]]]) -> dict[str, tuple[str, bool]]:
+    """Media spread over several shares mounted side by side (/mnt/nas/<dir>).
+    shares: (share name, its mount folder name, top folders, sub folders). Returns
+    {category: (path relative to the shares' parent folder, found)}. A share named after a
+    category is that category (a share "movies" is the movie library); otherwise folders found
+    inside a share count; downloads go into a downloads share, else the first one."""
+    result: dict[str, tuple[str, bool]] = {}
+    dl_dir = None
+    for share, d, _top, _sub in shares:                     # 1. shares named after a category
+        n = _norm(share)
+        for cat, names in NAS_SYNONYMS.items():
+            if n in names and cat not in result:
+                result[cat] = (d, True)
+        if n in NAS_DOWNLOADS and dl_dir is None:
+            dl_dir = d
+    for share, d, top, sub in shares:                       # 2. folders inside a share
+        for cat, (path, found) in guess_nas_layout(top, sub).items():
+            if found and cat not in result:
+                result[cat] = (f"{d}/{path}", True)
+        if dl_dir is None:
+            hit = next((t for t in top if _norm(t) in NAS_DOWNLOADS), None)
+            if hit:
+                dl_dir = f"{d}/{hit}"
+    first = shares[0][1] if shares else "media"
+    base = dl_dir or f"{first}/downloads"
+    defaults = {"movies": f"{first}/movies", "tv": f"{first}/tv", "music": f"{first}/music",
+                "torrents": f"{base}/torrents", "usenet": f"{base}/usenet", "photos": f"{first}/photos"}
+    for cat, dflt in defaults.items():
+        result.setdefault(cat, (dflt, False))
+    return result
+
+
+def cmd_smb_layout_multi(host: str, auth: str, pairs: list[str]) -> None:
+    """For the wizard: like smb-layout, for several shares given as share=mountfolder."""
+    shares, dirs = [], []
+    for pair in pairs:
+        share, _, d = pair.partition("=")
+        top = smb_list(host, share, auth)
+        sub = {t: smb_list(host, share, auth, t) for t in top if _norm(t) in NAS_CONTAINERS | set(NAS_DOWNLOADS) and '"' not in t}
+        shares.append((share, d or share, top, sub))
+        dirs.append(f"{share}: {', '.join(top) or '(empty)'}")
+    kv = {"PROBE_DIRS": "; ".join(dirs)}
+    for cat, (path, found) in guess_multi_layout(shares).items():
+        kv[f"PROBE_{cat.upper()}"] = path
+        kv[f"PROBE_{cat.upper()}_FOUND"] = int(found)
+    print(_sh(**kv), end="")
+
+
 # --------------------------------------------------------------------------- doctor
 class Doctor:
     """Read-only health check. Each result is ok / warn / bad with a one-line fix."""
@@ -2325,6 +2373,8 @@ def main(argv: list[str]) -> int:
         cmd_smb_shares(rest[0], rest[1] if len(rest) > 1 else "-")
     elif cmd == "smb-layout":
         cmd_smb_layout(rest[0], rest[1], rest[2] if len(rest) > 2 else "-")
+    elif cmd == "smb-layout-multi":
+        cmd_smb_layout_multi(rest[0], rest[1], rest[2:])
     elif cmd == "gpu":
         g = gpu_info()
         print(json.dumps(dict(g, label=gpu_label(g))))

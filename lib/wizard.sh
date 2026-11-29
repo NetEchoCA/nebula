@@ -161,27 +161,56 @@ wizard_nas() {
   for sh in "${picked[@]}"; do NAS_SHARES+="$sh=$(_mp_for_share "$sh") "; done
   NAS_SHARES="${NAS_SHARES% }"
 
-  # 3. Which share holds the media + downloads?
-  local media="${picked[0]}"
+  # 3. Where are the movies/TV/downloads: in one share, or a share each?
+  local media="${picked[0]}" spread=no
+  local -a dirs=()
   if ((${#picked[@]} > 1)); then
-    local mdef=1
+    local mdef=1 hits=0 nparents
     tprintf '  Mounting:\n'
     for i in "${!picked[@]}"; do
       tprintf '    %2d) %s -> %s\n' $((i + 1)) "${picked[$i]}" "$(_mp_for_share "${picked[$i]}")"
       [[ ${picked[$i],,} == media ]] && mdef=$((i + 1))
+      case ${picked[$i],,} in movies|movie|films|film|tv|tvshows|shows|series|television|music|downloads|download|torrents|usenet) hits=$((hits + 1)) ;; esac
     done
-    local mnum=""
-    ask mnum "Which one holds your movies/TV/downloads? (number)" "$mdef"
-    [[ $mnum =~ ^[0-9]+$ ]] && ((mnum >= 1 && mnum <= ${#picked[@]})) && media="${picked[$((mnum - 1))]}"
+    nparents="$(for sh in "${picked[@]}"; do dirname "$(_mp_for_share "$sh")"; done | sort -u | wc -l)"
+    tprintf '  Where are your movies, TV and downloads?\n'
+    tprintf '    1) all in one of these shares\n'
+    tprintf '    2) spread over them (e.g. a share each for movies, tv and downloads)\n'
+    local where=1; ((hits >= 2)) && where=2
+    ask where "Movies/TV/downloads" "$where"
+    if [[ $where == 2 ]]; then
+      if ((nparents > 1)); then
+        warn "Those shares are mounted in different folders; used together they need one parent folder (like /mnt/nas). Using one share instead."
+      else
+        spread=yes
+      fi
+    fi
+    if [[ $spread != yes ]]; then
+      local mnum=""
+      ask mnum "Which one holds your movies/TV/downloads? (number)" "$mdef"
+      [[ $mnum =~ ^[0-9]+$ ]] && ((mnum >= 1 && mnum <= ${#picked[@]})) && media="${picked[$((mnum - 1))]}"
+    fi
   fi
-  MEDIA_ROOT="$(_mp_for_share "$media")"
 
-  # 4. Look inside it and confirm the folders
+  # 4. Look inside and confirm the folders
   local PROBE_DIRS="" PROBE_MOVIES="" PROBE_TV="" PROBE_MUSIC="" PROBE_TORRENTS="" PROBE_USENET="" PROBE_PHOTOS=""
   local PROBE_MOVIES_FOUND=0 PROBE_TV_FOUND=0 PROBE_MUSIC_FOUND=0 PROBE_TORRENTS_FOUND=0 PROBE_USENET_FOUND=0 PROBE_PHOTOS_FOUND=0
-  eval "$(nebula_py smb-layout "$NAS_HOST" "$media" "$auth")"
-  [[ -n $auth && $auth != - ]] && rm -f "$auth"
-  tprintf '\n  Folders in //%s/%s: %s\n' "$NAS_HOST" "$media" "${PROBE_DIRS:-(empty)}"
+  if [[ $spread == yes ]]; then
+    # the apps get the shares' common parent as /data, so each share is a folder in it
+    MEDIA_ROOT="$(dirname "$(_mp_for_share "${picked[0]}")")"
+    local -a pairs=()
+    for sh in "${picked[@]}"; do dirs+=("$(basename "$(_mp_for_share "$sh")")"); pairs+=("$sh=${dirs[-1]}"); done
+    eval "$(nebula_py smb-layout-multi "$NAS_HOST" "$auth" "${pairs[@]}")"
+    [[ -n $auth && $auth != - ]] && rm -f "$auth"
+    tprintf '\n  In those shares: %s\n' "${PROBE_DIRS:-(empty)}"
+    info "With separate shares the apps can't hardlink a finished download into the library, so it's copied (double the space until the download is deleted)."
+    tprintf '  Folders are relative to %s (the shares are %s).\n' "$MEDIA_ROOT" "$(printf '%s ' "${dirs[@]}" | sed 's/ $//')"
+  else
+    MEDIA_ROOT="$(_mp_for_share "$media")"
+    eval "$(nebula_py smb-layout "$NAS_HOST" "$media" "$auth")"
+    [[ -n $auth && $auth != - ]] && rm -f "$auth"
+    tprintf '\n  Folders in //%s/%s: %s\n' "$NAS_HOST" "$media" "${PROBE_DIRS:-(empty)}"
+  fi
   tprintf '  Press Enter to accept each one, or type a different folder (it is created if missing):\n'
   local label var found
   for label in Movies:LIB_MOVIES:MOVIES TV:LIB_TV:TV Music:LIB_MUSIC:MUSIC \
@@ -190,7 +219,14 @@ wizard_nas() {
     local pv="PROBE_${label##*:}" pf="PROBE_${label##*:}_FOUND"
     found="(will be created)"; [[ ${!pf} == 1 ]] && found="(found)"
     printf -v "$var" '%s' "${!pv}"
-    ask "$var" "  ${label%%:*} $found"
+    while true; do
+      ask "$var" "  ${label%%:*} $found"
+      [[ $spread == yes ]] || break
+      [[ " ${dirs[*]} " == *" ${!var%%/*} "* ]] && break
+      warn "That isn't inside one of the shares ($(printf '%s ' "${dirs[@]}" | sed 's/ $//')) – start it with one of them."
+      printf -v "$var" '%s' "${!pv}"
+      have_tty || break
+    done
   done
   NAS_PHOTOS_GUESS=""
   if [[ $PROBE_PHOTOS_FOUND == 1 ]]; then
@@ -303,7 +339,10 @@ wizard_tailscale() {
   ask_yn TAILSCALE "Join this server to your Tailscale network?"
   [[ $TAILSCALE == yes ]] || return 0
   ask_secret TS_AUTHKEY "Tailscale auth key (blank = open a login link now)"
-  local lan; derive_config
+  # Only this server's LAN is needed here; derive_config itself waits until the admin user is
+  # known (it fills in paths under that user's home).
+  local lan
+  HOST_CIDR="$( (derive_config >/dev/null 2>&1; printf '%s' "${HOST_CIDR:-}") )"
   lan="$(python3 -c 'import ipaddress,sys; print(ipaddress.ip_interface(sys.argv[1]).network)' "$HOST_CIDR" 2>/dev/null || true)"
   local share=no
   [[ -n $TS_ADVERTISE_ROUTES ]] && share=yes
