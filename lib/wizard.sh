@@ -226,7 +226,7 @@ wizard_nas() {
     ((optional)) && found+=" (none = leave out)"
     while true; do
       ask "$var" "  ${label%%:*} $found"
-      if ((optional)) && [[ ${!var,,} == none || ${!var} == - ]]; then printf -v "$var" ''; break; fi
+      if ((optional)) && [[ ${!var,,} == none || ${!var,,} == skip || ${!var} == - ]]; then printf -v "$var" ''; break; fi
       [[ $spread == yes ]] || break
       [[ " ${dirs[*]} " == *" ${!var%%/*} "* ]] && break
       warn "That isn't inside one of the shares ($(printf '%s ' "${dirs[@]}" | sed 's/ $//')) – start it with one of them."
