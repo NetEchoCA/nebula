@@ -409,6 +409,18 @@ class HomepageRefreshTests(EngineTest):
         n.cmd_homepage_refresh()                                   # already linked: not added twice
         self.assertEqual((d / "config" / "services.yaml").read_text().count("TELUS Home Hub"), 1)
 
+    def test_status_dots(self):
+        n = load_engine(self.tmp)
+        text = ("- Media:\n    - Sonarr:\n        href: https://sonarr.a.netecho.ca\n        icon: sonarr.png\n"
+                "        widget:\n          type: sonarr\n          url: http://192.168.20.4:8989\n"
+                "    - Plex:\n        icon: plex.png\n        href: \"https://plex.a.netecho.ca/web\"\n"
+                "        siteMonitor: http://192.168.20.4:32400\n"
+                "    - Homepage:\n        href: http://x:3000\n        server: local\n        container: homepage\n")
+        out = n.add_status_checks(text)
+        self.assertIn("        href: https://sonarr.a.netecho.ca\n        siteMonitor: https://sonarr.a.netecho.ca\n", out)
+        self.assertEqual(out.count("siteMonitor:"), 2)       # Plex and Homepage already had a status
+        self.assertEqual(n.add_status_checks(out), out)      # again: nothing more
+
     def test_with_images_folder(self):                    # like Abhay's
         d, insp = self.setup_homepage(with_images=True)
         compose = (d / "compose.yml").read_text()

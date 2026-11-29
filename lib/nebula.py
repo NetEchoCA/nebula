@@ -2141,6 +2141,36 @@ DARK_ICONS = {
 REFRESH_MARK = "before-nebula-bg"
 
 
+def add_status_checks(text: str) -> str:
+    """services.yaml: give every card with a link but no status check a siteMonitor on that
+    link, so Homepage shows its status dot. Cards that already have one (siteMonitor, ping,
+    or a Docker container status) are left alone. Works on the text, so comments stay."""
+    lines = text.split("\n")
+    out = []
+    for i, line in enumerate(lines):
+        out.append(line)
+        m = re.match(r"""^([ \t]*)href:[ \t]*(["']?)(\S+?)\2[ \t]*$""", line)
+        if not m:
+            continue
+        ind = m.group(1)
+
+        def same_card(j: int) -> bool:
+            l = lines[j]
+            return not l.strip() or (len(l) - len(l.lstrip()) >= len(ind) and not l.lstrip().startswith("- "))
+
+        keys = []
+        j = i - 1
+        while j >= 0 and same_card(j):
+            keys.append(lines[j]); j -= 1
+        j = i + 1
+        while j < len(lines) and same_card(j):
+            keys.append(lines[j]); j += 1
+        if any(re.match(rf"^{re.escape(ind)}(siteMonitor|ping|server|container):", k) for k in keys):
+            continue
+        out.append(f"{ind}siteMonitor: {m.group(3)}")
+    return "\n".join(out)
+
+
 def _homepage_container() -> dict:
     if env("NEBULA_HOMEPAGE_INSPECT"):                       # tests
         return json.loads(Path(env("NEBULA_HOMEPAGE_INSPECT")).read_text())
@@ -2224,10 +2254,21 @@ def cmd_homepage_refresh() -> int:
             new = new.rstrip("\n") + "\n\n" + to_yaml([{"Network": missing}])
             for item in missing:
                 ok(f"homepage: added {next(iter(item))} ({next(iter(item.values()))['href']})")
+        # a status dot on every card (as on Sarah's)
+        checked = add_status_checks(new)
+        if checked != new:
+            ok(f"homepage: status dots for {checked.count('siteMonitor:') - new.count('siteMonitor:')} card(s)")
+            new = checked
         if new != text:
             backup(svc)
             svc.write_text(new)
             restart = True
+
+    s_path = cfg / "settings.yaml"
+    if s_path.exists() and not re.search(r"(?m)^statusStyle:", s_path.read_text()):
+        backup(s_path)
+        s_path.write_text(s_path.read_text().rstrip("\n") + '\nstatusStyle: "dot"\n')
+        restart = True
 
     if env("NEBULA_NO_DOCKER") == "1":
         pass
