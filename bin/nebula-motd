@@ -68,8 +68,9 @@ if command -v docker >/dev/null 2>&1; then
     | grep -v -E '^[0-9a-f-]{36}$' | head -5 | tr '\n' ' ')
   line="$OK $running_n running"
   [[ -n $stopped ]] && line="$WARN $running_n running · stopped: ${Y}${stopped% }${Z}"
-  row "Apps" "$line · $root"
+  row "Apps" "$line"
 fi
+row "Folder" "$root  ${GR}(one folder per app: compose.yml, .env and its data)${Z}"
 domain=${DOMAIN:-}
 [[ -z $domain && -n ${SERVER_LABEL:-} ]] && domain="$SERVER_LABEL.${BASE_DOMAIN:-netecho.ca}"
 # no domain in nebula's settings (e.g. an adopted server): Homepage's own allowed names know it
@@ -81,6 +82,13 @@ if [[ -n $domain ]]; then
   row "Dashboard" "https://home.$domain"
 elif [[ -d $root/homepage ]]; then
   row "Dashboard" "http://${lan:-localhost}:3000"
+fi
+
+# dockermgr-web: start / stop / update the apps – its web page, and the same from the shell
+if command -v dockermgr >/dev/null 2>&1 || systemctl cat dockermgr-web.service >/dev/null 2>&1; then
+  if [[ -n $domain ]]; then web="https://dockermgr.$domain"; else web="http://${lan:-localhost}:${DOCKERMGR_WEB_PORT:-5050}"; fi
+  if systemctl is-active --quiet dockermgr-web 2>/dev/null; then mark=$OK; else mark="$BAD ${R}not running${Z}"; fi
+  row "Manage" "$mark dockermgr-web $web · shell: sudo dockermgr"
 fi
 
 # Backups
