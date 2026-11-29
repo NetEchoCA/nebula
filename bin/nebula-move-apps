@@ -129,8 +129,7 @@ done
 
 # 5. owner: the admin user and the dockeradmin group, new files inherit the group
 if [[ $TEST != 1 ]]; then
-getent group dockeradmin >/dev/null || groupadd dockeradmin
-for u in ${ADMIN_USER:-} ${SUDO_USERS:-} ${SUDO_USER:-}; do id "$u" >/dev/null 2>&1 && usermod -aG dockeradmin "$u"; done
+dockeradmin_members
 owner=${MANAGED:-${ADMIN_USER:-root}}       # dockermgr-web runs Compose as this user
 chown "$owner:dockeradmin" "$NEW"; chmod 2775 "$NEW"
 for a in "${apps[@]}"; do chgrp dockeradmin "$NEW/$a" && chmod g+rwxs "$NEW/$a"; done

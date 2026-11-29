@@ -134,6 +134,24 @@ conf_set() {
   chmod 600 "$NEBULA_CONF.new"; mv "$NEBULA_CONF.new" "$NEBULA_CONF"
 }
 
+# The "dockeradmin" group owns the apps folder (/srv/docker); its members can manage the apps.
+# Members: the admin user nebula creates (ADMIN_USER, e.g. alex), the account made when Debian
+# was installed (the first regular user, usually netecho), whoever ran sudo, any other admin
+# logins (SUDO_USERS) and the user dockermgr-web runs Compose as. Takes effect at next login.
+dockeradmin_members() {
+  local u first managed=""
+  getent group dockeradmin >/dev/null || groupadd dockeradmin
+  first="$(getent passwd 1000 | cut -d: -f1)"
+  [[ -r /etc/dockermgr-wrapper.conf ]] && managed="$(sed -nE 's#^MANAGED_USER=([a-z_][a-z0-9_-]*)$#\1#p' /etc/dockermgr-wrapper.conf | head -1)"
+  for u in ${ADMIN_USER:-} $first ${SUDO_USER:-} ${SUDO_USERS:-} $managed; do
+    [[ $u == root ]] && continue
+    if id "$u" >/dev/null 2>&1 && ! id -nG "$u" | tr ' ' '\n' | grep -qx dockeradmin; then
+      usermod -aG dockeradmin "$u" && info "$u is now in the dockeradmin group (manages the apps)"
+    fi
+  done
+  return 0
+}
+
 # Values computed from the config, exported for the python engine.
 derive_config() {
   set -a

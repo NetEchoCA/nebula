@@ -39,11 +39,8 @@ _gpu_setup() {
 # The apps folder (/srv/docker): owned by the admin user and the "dockeradmin" group, which
 # every admin login is in; new files get the group (setgid), so any admin can edit them.
 apps_folder_setup() {
-  local root=$1 u
-  getent group dockeradmin >/dev/null || groupadd dockeradmin
-  for u in ${ADMIN_USER:-} ${SUDO_USERS:-}; do
-    id "$u" >/dev/null 2>&1 && usermod -aG dockeradmin "$u"
-  done
+  local root=$1
+  dockeradmin_members
   mkdir -p "$root"
   chown "${PUID}:dockeradmin" "$root"
   chmod 2775 "$root"

@@ -71,6 +71,7 @@ step_users() {
     all+=("$u")
   done
   ok "Admin users with sudo + docker: ${all[*]}"
+  dockeradmin_members      # they, and the account from the Debian install, manage the apps
 
   local keys_ok=0
   if [[ -n ${SSH_GITHUB_KEYS:-} ]]; then
