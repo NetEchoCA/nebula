@@ -1,5 +1,8 @@
-# VS Code in the browser. The app folders (DOCKER_ROOT) and nebula's files are
-# mounted as workspaces so you can edit compose files and app configs from anywhere.
+# VS Code in the browser, behind the app password. Workspace folders:
+#   apps/      every app's folder (compose.yml + its settings) – DOCKER_ROOT
+#   homepage/  the Homepage dashboard's config files
+# Files nebula generates (compose.yml, Homepage's yaml) can be edited here: nebula keeps
+# your edit and puts its own new version next to it as <file>.nebula-new.
 services:
   code-server:
     image: lscr.io/linuxserver/code-server:latest
@@ -14,7 +17,7 @@ services:
     volumes:
       - ${APPDATA}/code-server:/config
       - ${DOCKER_ROOT}:/config/workspace/apps
-      - ${NEBULA_HOME}:/config/workspace/nebula
+      - ${APPDATA}/homepage:/config/workspace/homepage
     ports:
       - "8443:8443"
     labels:

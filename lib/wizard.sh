@@ -27,6 +27,7 @@ WIZARD_VARS=(
   USENET_HOST USENET_PORT USENET_SSL USENET_USERNAME USENET_PASSWORD USENET_CONNECTIONS
   NZBGEEK_API_KEY PROWLARR_INDEXERS
   BACKUP BACKUP_SHARE BACKUP_PASSWORD BACKUP_OFFSITE BACKUP_SECONDARY
+  WEATHER_LABEL WEATHER_LAT WEATHER_LON
   UPS_MODE UPS_NAS_HOST UPS_NAS_TYPE UPS_NAME UPS_USER UPS_PASSWORD UPS_SHUTDOWN_AFTER
   NOTIFY_URL NOTIFY_TOKEN NPM_EMAIL NPM_PASSWORD DOCKERMGR_WEB_USER DOCKERMGR_WEB_PASSWORD SERVER_LABEL BASE_DOMAIN DOMAIN CLOUDFLARE_DNS_API_TOKEN DOCKERMGR_WEB DOCKERMGR_WEB_REPO DOCKERMGR_WEB_TOKEN
   TAILSCALE TS_AUTHKEY TS_ADVERTISE_ROUTES TS_API_KEY TS_SSH
@@ -540,6 +541,33 @@ wizard_needed_folders() {
   return 0
 }
 
+# Weather on the dashboard: look the town up with Open-Meteo and keep its lat/lon.
+wizard_weather() {
+  section "Weather"
+  info "The dashboard can show the local weather (Open-Meteo, no account needed)."
+  local q="${WEATHER_LABEL:-}" pick i n GEO_N=0
+  while true; do
+    ask q "Town for the weather, e.g. Woodstock (blank = no weather)" "$q"
+    if [[ -z $q ]]; then WEATHER_LABEL="" WEATHER_LAT="" WEATHER_LON=""; return 0; fi
+    [[ $q == "${WEATHER_LABEL:-}" && -n ${WEATHER_LAT:-} ]] && return 0      # unchanged
+    GEO_N=0; eval "$(nebula_py geocode "$q" 2>/dev/null)" || GEO_N=0
+    ((GEO_N > 0)) && break
+    warn "Couldn't find \"$q\" (Open-Meteo knows towns, not postal codes – or there's no internet yet)."
+    if ! have_tty; then WEATHER_LABEL="" WEATHER_LAT="" WEATHER_LON=""; return 0; fi
+    q=""
+  done
+  pick=1
+  if ((GEO_N > 1)); then
+    for ((i = 1; i <= GEO_N; i++)); do n="GEO_${i}_DESC"; tprintf '    %d) %s\n' "$i" "${!n}"; done
+    ask pick "Which one?" 1
+    [[ $pick =~ ^[0-9]+$ ]] && ((pick >= 1 && pick <= GEO_N)) || pick=1
+  fi
+  n="GEO_${pick}_NAME"; WEATHER_LABEL="${!n}"
+  n="GEO_${pick}_LAT"; WEATHER_LAT="${!n}"
+  n="GEO_${pick}_LON"; WEATHER_LON="${!n}"
+  n="GEO_${pick}_DESC"; ok "Weather for ${!n} ($WEATHER_LAT, $WEATHER_LON)"
+}
+
 wizard_ups() {
   section "UPS (battery backup)"
   tprintf '    1) no UPS\n    2) plugged into this server by USB\n    3) plugged into a NAS that shares it over the network\n'
@@ -767,6 +795,7 @@ run_wizard() {
   done
   APPS="${sel[*]}"
   wizard_needed_folders
+  app_enabled homepage && wizard_weather
 
   if app_enabled plex && command -v python3 >/dev/null 2>&1; then
     section "Plex"

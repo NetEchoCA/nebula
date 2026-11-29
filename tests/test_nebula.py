@@ -24,6 +24,7 @@ def load_engine(tmp: Path, **overrides):
     """Import nebula.py fresh with a test environment."""
     env = {
         "NEBULA_SECRETS": str(tmp / "secrets.env"),
+        "NEBULA_STATE": str(tmp / "state"),
         "NEBULA_HOME": str(tmp / "nebula"),
         "STACK_DIR": str(tmp / "home" / "adminuser" / "docker"),
         "APPDATA": str(tmp / "nebula" / "appdata"),
@@ -256,14 +257,43 @@ class HomepageTests(EngineTest):
         self.assertEqual(list(groups), ["Media", "Library", "Downloads", "Infrastructure"])
         flat = {next(iter(s)): s[next(iter(s))] for items in groups.values() for s in items}
         self.assertEqual(flat["Sonarr"]["widget"], {"type": "sonarr", "url": "http://sonarr:8989",
-                                                    "key": n.S.get("SONARR_API_KEY")})
+                                                    "key": n.S.get("SONARR_API_KEY"), "enableQueue": True,
+                                                    "fields": ["series", "wanted", "queued"]})
+        self.assertEqual(flat["Plex"]["widget"]["fields"], ["streams", "movies", "tv", "albums"])
         self.assertEqual(flat["qBittorrent"]["widget"]["url"], "http://gluetun:8080")
         self.assertEqual(flat["Plex"]["widget"]["url"], "http://192.168.1.50:32400")
         self.assertEqual(flat["Plex"]["href"], "http://192.168.1.50:32400/web")
         self.assertNotIn("widget", flat["Jellyfin"])        # no key yet
         self.assertIn("VPN", flat)
         widgets = yaml.safe_load((d / "widgets.yaml").read_text())
-        self.assertEqual(widgets[1]["resources"]["disk"], ["/", "/mnt/nas/media", "/mnt/nas/archive"])
+        self.assertEqual([next(iter(w)) for w in widgets], ["search", "datetime", "resources"])   # no weather set
+        self.assertEqual(widgets[-1]["resources"]["disk"], ["/", "/mnt/nas/media", "/mnt/nas/archive"])
+        self.assertEqual((settings["headerStyle"], settings["fullWidth"]), ("boxedWidgets", True))
+        self.assertEqual(oct((d / "services.yaml").stat().st_mode & 0o777), "0o640")
+
+    @unittest.skipUnless(yaml, "PyYAML not installed")
+    def test_weather_widget(self):
+        n = load_engine(self.tmp, WEATHER_LABEL="Woodstock", WEATHER_LAT="43.1306", WEATHER_LON="-80.7467")
+        n.cmd_secrets()
+        n.cmd_homepage(restart=False)
+        widgets = yaml.safe_load((Path(os.environ["APPDATA"]) / "homepage" / "widgets.yaml").read_text())
+        self.assertEqual([next(iter(w)) for w in widgets], ["search", "datetime", "openmeteo", "resources"])
+        om = widgets[2]["openmeteo"]
+        self.assertEqual((om["label"], om["latitude"], om["longitude"], om["timezone"], om["units"]),
+                         ("Woodstock", 43.1306, -80.7467, "America/Toronto", "metric"))
+
+    def test_hand_edits_are_kept(self):
+        n = load_engine(self.tmp)
+        f = self.tmp / "app" / "compose.yml"
+        self.assertTrue(n.write_generated(f, "v1\n"))
+        self.assertTrue(n.write_generated(f, "v2\n"))              # untouched: nebula updates it
+        f.write_text("my edit\n")                                  # changed by hand (e.g. VS Code)
+        self.assertFalse(n.write_generated(f, "v3\n"))
+        self.assertEqual(f.read_text(), "my edit\n")
+        self.assertEqual((self.tmp / "app" / "compose.yml.nebula-new").read_text(), "v3\n")
+        f.unlink()                                                 # back to nebula's version
+        self.assertTrue(n.write_generated(f, "v3\n"))
+        self.assertFalse((self.tmp / "app" / "compose.yml.nebula-new").exists())
 
     def test_domain_links(self):
         n = load_engine(self.tmp, DOMAIN="home.example.com")
@@ -271,6 +301,45 @@ class HomepageTests(EngineTest):
         self.assertEqual(n.public_href("sonarr"), "http://sonarr.home.example.com")
         n.S.set("NPM_CERT_ID", "3")
         self.assertEqual(n.public_href("homepage"), "https://home.home.example.com")
+
+
+class FakeGeo(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def do_GET(self):
+        from urllib.parse import urlparse, parse_qs
+        q = parse_qs(urlparse(self.path).query)
+        res = [{"name": "Woodstock", "admin1": "Ontario", "country": "Canada", "latitude": 43.130554, "longitude": -80.746666},
+               {"name": "Woodstock", "admin1": "Illinois", "country": "United States", "latitude": 42.31, "longitude": -88.45}]
+        body = json.dumps({"results": res} if q.get("name") == ["Woodstock"] else {}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+class GeocodeTests(EngineTest):
+    def test_town_lookup(self):
+        srv = HTTPServer(("127.0.0.1", 0), FakeGeo)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            n = load_engine(self.tmp, OPEN_METEO_GEO_BASE=f"http://127.0.0.1:{srv.server_address[1]}")
+            import contextlib, io, subprocess
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                n.cmd_geocode("Woodstock")
+            r = subprocess.run(["bash", "-c", out.getvalue() + 'echo "$GEO_N|$GEO_1_DESC|$GEO_1_LAT|$GEO_1_LON|$GEO_2_DESC"'],
+                               capture_output=True, text=True)
+            self.assertEqual(r.stdout.strip(), "2|Woodstock, Ontario, Canada|43.1306|-80.7467|Woodstock, Illinois, United States")
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                n.cmd_geocode("Nowhereville")
+            self.assertIn("GEO_N=0", out.getvalue())
+        finally:
+            srv.shutdown()
+            srv.server_close()
 
 
 class FakeArr(BaseHTTPRequestHandler):

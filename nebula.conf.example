@@ -131,6 +131,16 @@ APP_EMAIL=""                       # login for Nginx Proxy Manager + Immich; Let
 # fills in Allowed Hosts, which newer versions require for that). Default: always log in.
 ARR_AUTH_LOCAL_BYPASS="no"
 
+# ---- Homepage dashboard -----------------------------------------------------
+# Weather widget (Open-Meteo): the wizard looks the town up; or set the coordinates here.
+WEATHER_LABEL=""                   # e.g. Woodstock
+WEATHER_LAT=""                     # e.g. 43.1306
+WEATHER_LON=""                     # e.g. -80.7467
+WEATHER_UNITS="metric"             # or imperial
+CLOCK_24H="no"
+HOMEPAGE_TITLE=""                  # blank = the server's name
+HOMEPAGE_COLOR="slate"
+
 # ---- qBittorrent VPN (gluetun sidecar) --------------------------------------
 QBIT_VPN="no"                      # "yes" = route qBittorrent through gluetun
 VPN_SERVICE_PROVIDER=""            # e.g. mullvad, protonvpn, airvpn, private internet access
