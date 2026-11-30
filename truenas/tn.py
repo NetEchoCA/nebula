@@ -17,6 +17,7 @@ NPM + certificates, doctor) is nebula's own engine, lib/nebula.py, with PLATFORM
     nebula-tn user-add NAME               SMB user for family / friends (asks a password)
     nebula-tn login                       the app login and NPM's login (typed, hidden passwords)
     nebula-tn downloads                   usenet server + NZBgeek API key (typed by the owner)
+    nebula-tn ts-login                    the Tailscale login link; waits until the server is in
     nebula-tn secret KEY                  store a secret typed at a hidden prompt
     nebula-tn retire-truenas-admin        lock truenas_admin once the new admin works
     nebula-tn up|down|restart APP         start / stop an app
@@ -605,9 +606,6 @@ def step_apps(only_apps: list[str] | None = None) -> None:
     for app in ordered_apps():
         if only_apps and app not in only_apps:
             continue
-        if app == "tailscale" and not vals.get("TS_AUTHKEY") and "tailscale" not in installed:
-            bad("tailscale: no auth key yet – nebula-tn secret TS_AUTHKEY (or set TS_API_KEY), then apply --only apps")
-            continue
         text = render_compose(app, vals)
         h = app_hash(text)
         if app in installed:
@@ -892,6 +890,34 @@ def cmd_downloads() -> int:
     return 0
 
 
+def cmd_ts_login(timeout: int = 900) -> int:
+    """The Tailscale app waits for a sign-in: show its login link and wait until it's in.
+    Whoever opens the link signs the server in with THEIR account (a friend: their own
+    login, choosing the owner's tailnet) – nobody's API token is needed on this server.
+    Reading the app's state needs root here: sudo asks for this admin's password."""
+    deadline, shown = time.time() + timeout, ""
+    while time.time() < deadline:
+        r = subprocess.run(["sudo", "docker", "exec", "tailscale", "tailscale", "status", "--json"],
+                           capture_output=True, text=True)
+        if r.returncode != 0:
+            die(f"Can't read the Tailscale app's state: {(r.stderr or r.stdout).strip()[:200]} "
+                "(is the app running? nebula-tn apply --only apps)")
+        st = json.loads(r.stdout or "{}")
+        if st.get("BackendState") == "Running":
+            me = st.get("Self") or {}
+            good(f"Tailscale: signed in as {me.get('HostName')} ({', '.join((me.get('TailscaleIPs') or [])[:1])})")
+            say("On the laptop: tailnet.py approve " + str(me.get("HostName", "")).lower() +
+                "   (key expiry off; the route is approved by the policy)")
+            return 0
+        url = st.get("AuthURL") or ""
+        if url and url != shown:
+            print(f"\n  Sign this server in to Tailscale: open\n    {url}\n"
+                  "  sign in with the account it belongs to, and pick the tailnet to join.\n  Waiting...", flush=True)
+            shown = url
+        time.sleep(5)
+    die("Not signed in yet – run nebula-tn ts-login again when ready")
+
+
 def cmd_secret(key: str) -> int:
     n = engine()
     val = getpass.getpass(f"{key} (typed, not shown; blank = leave as is): ")
@@ -982,6 +1008,8 @@ def main(argv: list[str]) -> int:
         return cmd_secret(rest[0])
     if cmd == "login":
         return cmd_login()
+    if cmd == "ts-login":
+        return cmd_ts_login()
     if cmd == "downloads":
         return cmd_downloads()
     if cmd in ("up", "down", "restart"):

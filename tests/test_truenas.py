@@ -153,10 +153,9 @@ class TrueNASHelper(unittest.TestCase):
         r = self.tn("apply", "--only", "apps", "--yes")
         self.assertEqual(r.returncode, 0, r.stderr)
         made = [p[0]["app_name"] for p in self.calls("app.create")]
-        self.assertEqual(made[:3], ["npm", "homepage", "sabnzbd"])
+        self.assertEqual(made[:3], ["tailscale", "npm", "homepage"])  # tailscale waits for its sign-in
         npm = next(p[0]["custom_compose_config_string"] for p in self.calls("app.create") if p[0]["app_name"] == "npm")
         self.assertIn('"81:81"', npm)                                # own network: NPM's API sits on 3000  # tailscale waits for an auth key
-        self.assertIn("no auth key yet", r.stderr)
         body = next(p[0]["custom_compose_config_string"] for p in self.calls("app.create") if p[0]["app_name"] == "sonarr")
         self.assertIn("network_mode: host", body)
         self.state.write_text(json.dumps(dict(json.loads(self.state.read_text()), calls=[])))

@@ -83,7 +83,7 @@ and the defaults below), short reasons. Write the answers down; nothing changes 
 | Plex | Sign in now with a plex.tv/link code? Remote access? | Before Plex is installed remind: **forward TCP 32400 on the router to the NAS IP**; `PLEX_REMOTE=no` for home-only |
 | Usenet / indexers | Their usenet provider (host, port, SSL, username, password, connections) and NZBgeek API key | typed by the owner with `nebula-tn downloads` (step 3). SABnzbd gets the server; Prowlarr gets NZBgeek and syncs it to Sonarr/Radarr. Ask every time – without them nothing downloads. |
 | Web addresses | `*.label.netecho.ca` with HTTPS? | Needs NPM and a Cloudflare token (`nebula-tn secret CLOUDFLARE_DNS_API_TOKEN`). NPM takes ports 80/443, so **the TrueNAS web UI moves to 9080/9443** – tell the owner the new address. DNS points at the LAN IP: a router with DNS rebinding protection (the owner's own, 192.168.1.1, has it) drops that answer – the doctor then shows the name as not resolving; the fix is on the router (allow `netecho.ca`), or check with `curl --resolve`. |
-| Tailscale | Join a tailnet? Whose? **Advertise this network as a subnet route?** | Ask each one – don't assume. With a **Tailscale API access token** (`nebula-tn secret TS_API_KEY`, expires ≤ 90 days) nebula-tn makes a one-time pre-approved auth key itself, so the NAS joins **without a login link**, then turns off key expiry and approves the route. Without one: an auth key (`nebula-tn secret TS_AUTHKEY`) and the checklist by hand. Subnet route: usually yes for a friend's server (their whole LAN reachable over Tailscale, e.g. `192.168.2.0/24`) – but **not** if another machine on that LAN already advertises it (on the owner's home LAN nova does: advertise nothing, or only the NAS's own `/32`). `TS_ADVERTISE_ROUTES` empty = no route. Tell the owner the machine will appear in their admin console under their account. |
+| Tailscale | Join a tailnet? Whose? Whose account does the server belong to? **Advertise its network as a subnet route?** | Ask each one – don't assume. A friend's server goes on the **owner's tailnet under the friend's own account**: the friend is invited (`tailnet.py invite`), and signs the server in with their account via the login link `nebula-tn ts-login` shows. Access rules, route and key expiry are done **from the laptop** with `tailnet.py` – the owner's API token never goes on the friend's server. Subnet route: usually yes for a friend's server (their LAN, e.g. `192.168.2.0/24` – it must not be the owner's own range); not if another machine on that LAN already advertises it (at the owner's home nova does). `TS_ADVERTISE_ROUTES` empty = no route. |
 | SMB users | Family/friends who use the shares | `nebula-tn user-add NAME` each (password prompt) |
 | Snapshots | Daily snapshots of the apps pool | yes, 14 days (`APP_SNAPSHOTS`, `APP_SNAPSHOT_DAYS`) |
 | Backup share | A `backup` SMB share for PCs | yes (`BACKUP_SHARE`) |
@@ -146,7 +146,7 @@ Logins and secrets: open **one terminal tab** and let the owner type them (hidde
 prompts; nothing goes through the chat):
 
 ```bash
-ssh -t alex@NAS '/mnt/AppData/nebula/nebula-tn login; /mnt/AppData/nebula/nebula-tn downloads; /mnt/AppData/nebula/nebula-tn secret CLOUDFLARE_DNS_API_TOKEN; /mnt/AppData/nebula/nebula-tn secret TS_API_KEY'
+ssh -t alex@NAS '/mnt/AppData/nebula/nebula-tn login; /mnt/AppData/nebula/nebula-tn downloads; /mnt/AppData/nebula/nebula-tn secret CLOUDFLARE_DNS_API_TOKEN'
 ```
 
 ## 4. Plan, then build
@@ -195,19 +195,28 @@ shell, stop/start); the YAML there is what nebula-tn installed, re-applied when 
 - **Plex**: remind about the port forward first (TCP 32400 → NAS IP). Then a terminal tab:
   `ssh -t alex@NAS '/mnt/AppData/nebula/nebula-tn plex-login'` (the owner enters the code at
   plex.tv/link), then `nebula-tn apply --only wire,doctor` claims and configures Plex.
-- **Tailscale checklist** (without TS_API_KEY, or on a friend's tailnet – the owner does
-  these in the admin console; with the key, `apply` did the first two):
-  - key expiry off for the NAS; the subnet route approved
-  - offsite copy on nova later: the NAS reaches nova on tcp:8000 (see CLAUDE.md for the
-    ACL lines on a friend's tailnet)
-  - With the owner's API token you may also edit the tailnet policy (ACL): show the exact
-    change first, apply it only after a yes, and remove any temporary tcp:22 grant after.
+- **Tailscale** – the server's own sign-in, then the owner's rules from the laptop:
+  1. On the laptop (owner's token at a hidden prompt; a short-lived access token is fine):
+     `./tailnet.py invite alex@their-mail` (a friend not yet in the tailnet – give them the
+     link; they accept with their own account), then
+     `./tailnet.py add-friend alex alex@their-mail 192.168.2.0/24` – their own devices,
+     their network and nova's backups, nothing else; shows the diff, Tailscale validates it
+     (every test), saved only on the owner's yes, previous version kept. Refuses a network
+     that clashes with the owner's or another friend's.
+  2. On the NAS (terminal tab – sudo asks for alex's password):
+     `ssh -t alex@NAS '/mnt/AppData/nebula/nebula-tn ts-login'` shows the login link; the
+     friend opens it, signs in with **their** account and picks the owner's tailnet. It
+     waits until the server is in.
+  3. On the laptop: `./tailnet.py approve <server-name>` – key expiry off (and the device,
+     if device approval is on); the route is approved by the policy (`autoApprovers`).
+  4. Once the friend has joined: run step 1's `add-friend` again – it adds the tests for
+     their own devices. `./tailnet.py show` lists every friend, device and route and
+     re-validates the policy. Never edit the `nebula:` sections by hand.
 - **Doctor clean**: `nebula-tn doctor`. Fix every ✗ (re-run its step), explain any !.
 - **Hand-off**: `nebula-tn summary` (URLs and logins – the password itself stays in
   `secrets.env`; `nebula-tn secrets` shows it to the owner in their terminal tab). Tell the
   owner the TrueNAS UI's new address if it moved, and what's left (indexers, …).
-- When done: forget the TS_API_KEY (delete its line from `secrets.env`), then **lock
-  truenas_admin** – as alex, after checking alex can sign in to the web UI:
+- When done: **lock truenas_admin** – as alex, after checking alex can sign in to the web UI:
   `nebula-tn retire-truenas-admin` (no web UI or SSH login for it; it refuses unless the
   user running it is a working admin with a password).
 
