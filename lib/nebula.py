@@ -66,6 +66,8 @@ def ok(msg: str) -> None:
 
 
 def warn(msg: str) -> None:
+    if E.get("PLATFORM") == "truenas":
+        msg = msg.replace("sudo nebula ", "nebula-tn ")
     print(_c("1;33", f"! {msg}"), file=sys.stderr, flush=True)
     WARNINGS.append(msg)
 
@@ -126,17 +128,33 @@ def vpn_on() -> bool:
     return is_on("qbittorrent") and truthy(env("QBIT_VPN", "no"))
 
 
+def truenas() -> bool:
+    """Running on a TrueNAS server: apps are TrueNAS custom apps, managed through midclt."""
+    return env("PLATFORM") == "truenas"
+
+
+def host_net() -> bool:
+    """Apps use the host's network (TrueNAS: each app is its own Compose project, so they
+    can't reach each other by name) – they talk to each other at the server's IP and port."""
+    return truenas() or env("APP_NETWORK") == "host"
+
+
 def internal_host(app: str) -> str:
     """Hostname other containers use to reach an app."""
-    if app == "plex":
+    if app == "plex" or host_net():
         return env("HOST_IP", "127.0.0.1")
     if app == "qbittorrent" and vpn_on():
         return "gluetun"
     return CATALOG[app].get("host", app)
 
 
+def internal_port(app: str) -> int:
+    """Port other containers use: the container's own port, or the host port on host networking."""
+    return CATALOG[app]["port"] if host_net() else CATALOG[app]["cport"]
+
+
 def internal_url(app: str) -> str:
-    return f"http://{internal_host(app)}:{CATALOG[app]['cport']}"
+    return f"http://{internal_host(app)}:{internal_port(app)}"
 
 
 def local_url(app: str) -> str:
@@ -252,6 +270,24 @@ def password() -> str:
 
 def app_password() -> str:
     return env("APP_PASSWORD") or S.get("APP_PASSWORD_GENERATED")
+
+
+def nebula_cmd() -> str:
+    """How the owner runs nebula on this server (for hints)."""
+    return "nebula-tn" if truenas() else "sudo nebula"
+
+
+def app_password_changed() -> bool:
+    """The app password was changed since the apps were last wired (APP_PASSWORD_LAST is the
+    one they have); wiring then moves each app over to the new one."""
+    last = previous_app_password()
+    return bool(last) and last != app_password()
+
+
+def previous_app_password() -> str:
+    """The password the apps were given last time (servers wired before APP_PASSWORD_LAST
+    existed: the generated one, if a password has been typed since)."""
+    return S.get("APP_PASSWORD_LAST") or (S.get("APP_PASSWORD_GENERATED") if env("APP_PASSWORD") else "")
 
 
 def app_user() -> str:
@@ -703,7 +739,7 @@ priority = 0
 __encoding__ = utf-8
 [misc]
 host = 0.0.0.0
-port = 8080
+port = {internal_port('sabnzbd')}
 api_key = {S.get('SABNZBD_API_KEY')}
 nzb_key = {S.get('SABNZBD_NZB_KEY')}
 username = {app_user()}
@@ -789,7 +825,42 @@ def wait_for(url: str, *, headers=None, timeout: int = 300, accept=(200,), what:
     return False
 
 
+# TrueNAS: the docker command needs root there, so apps are stopped/started through the
+# middleware instead. An app's containers are named after it (immich: immich_server, ...).
+TRUENAS_APP_OF = {"immich_server": "immich"}
+
+
+def midclt(method: str, *params, job: bool = False, timeout: int = 600):
+    """Call the TrueNAS middleware as the logged-in admin (no sudo needed). None on failure."""
+    cmd = ["midclt", "call", *(["-j"] if job else []), method, *(json.dumps(p) for p in params)]
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    except (FileNotFoundError, subprocess.TimeoutExpired):
+        return None
+    if r.returncode != 0:
+        return None
+    out = r.stdout.strip().splitlines()
+    try:
+        val = json.loads(out[-1]) if out else True
+    except ValueError:
+        return True
+    return True if val is None else val      # jobs like app.stop answer null: that's success
+
+
+def truenas_app_state(app: str) -> str:
+    """RUNNING / STOPPED / DEPLOYING / CRASHED / '' (no such app)."""
+    rows = midclt("app.query", [["name", "=", app]], {"select": ["name", "state"]})
+    return rows[0].get("state", "") if isinstance(rows, list) and rows else ""
+
+
 def docker(*args: str) -> bool:
+    if truenas() and args and args[0] in ("stop", "start", "restart"):
+        app = TRUENAS_APP_OF.get(args[-1], args[-1])
+        if args[0] in ("stop", "restart") and midclt("app.stop", app, job=True) is None:
+            return False
+        if args[0] in ("start", "restart"):
+            return midclt("app.start", app, job=True) is not None
+        return True
     try:
         return subprocess.run(["docker", *args], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
     except FileNotFoundError:
@@ -797,6 +868,8 @@ def docker(*args: str) -> bool:
 
 
 def container_running(name: str) -> bool:
+    if truenas():
+        return truenas_app_state(TRUENAS_APP_OF.get(name, name)) == "RUNNING"
     r = subprocess.run(["docker", "inspect", "-f", "{{.State.Running}}", name],
                        capture_output=True, text=True)
     return r.returncode == 0 and r.stdout.strip() == "true"
@@ -830,7 +903,7 @@ class Arr:
         bypass = truthy(env("ARR_AUTH_LOCAL_BYPASS", "no"))
         want_req = "disabledForLocalAddresses" if bypass else "enabled"
         if (host.get("username") == app_user() and str(host.get("authenticationMethod")).lower() == "forms"
-                and host.get("authenticationRequired") == want_req):
+                and host.get("authenticationRequired") == want_req and not app_password_changed()):
             return
         host.update(authenticationMethod="forms", authenticationRequired=want_req,
                     username=app_user(), password=app_password(), passwordConfirmation=app_password())
@@ -862,9 +935,17 @@ class Arr:
             warn(f"{self.app}: adding root folder {path} failed ({st}): {str(resp)[:200]}")
 
     def ensure_from_schema(self, resource: str, implementation: str, name: str, fields: dict,
-                           extra: dict | None = None) -> None:
+                           extra: dict | None = None, refresh: tuple[str, ...] = ()) -> None:
+        """Add it once. `refresh`: fields brought up to date on an existing one (e.g. the
+        password after the app password changed)."""
         st, existing = self.call("GET", f"/{resource}")
-        if st == 200 and any(x.get("name") == name for x in existing or []):
+        cur = next((x for x in existing or [] if x.get("name") == name), None) if st == 200 else None
+        if cur:
+            want = {k: fields[k] for k in refresh if k in fields}
+            if want:
+                cur = set_fields(cur, want)
+                st, _ = self.call("PUT", f"/{resource}/{cur['id']}?forceSave=true", cur, timeout=90)
+                (ok if st in (200, 202) else warn)(f"{self.app}: {name} " + ("updated" if st in (200, 202) else f"not updated ({st})"))
             return
         st, schema = self.call("GET", f"/{resource}/schema")
         item = next((s for s in (schema or []) if s.get("implementation") == implementation), None)
@@ -901,11 +982,12 @@ def wire_arr(app: str) -> None:
     cat = c.get("cat", "prowlarr")
     if is_on("qbittorrent"):
         a.ensure_from_schema("downloadclient", "QBittorrent", "qBittorrent", {
-            "host": internal_host("qbittorrent"), "port": 8080, "useSsl": False,
-            "username": app_user(), "password": app_password(), cat_field: cat})
+            "host": internal_host("qbittorrent"), "port": internal_port("qbittorrent"), "useSsl": False,
+            "username": app_user(), "password": app_password(), cat_field: cat},
+            refresh=("username", "password") if app_password_changed() else ())
     if is_on("sabnzbd"):
         a.ensure_from_schema("downloadclient", "Sabnzbd", "SABnzbd", {
-            "host": internal_host("sabnzbd"), "port": 8080, "useSsl": False,
+            "host": internal_host("sabnzbd"), "port": internal_port("sabnzbd"), "useSsl": False,
             "apiKey": S.get("SABNZBD_API_KEY"), cat_field: cat})
     if app == "prowlarr":
         for target in ("sonarr", "radarr", "lidarr"):
@@ -990,6 +1072,13 @@ def wire_qbit() -> None:
     hdr = {"Referer": base, "Origin": base}
     st, body = http("POST", base + "/api/v2/auth/login", form={"username": app_user(), "password": app_password()},
                     headers=hdr, opener=opener)
+    if not qbit_login_ok(st, body) and app_password_changed():   # still the old one: change it
+        st, body = http("POST", base + "/api/v2/auth/login",
+                        form={"username": app_user(), "password": previous_app_password()}, headers=hdr, opener=opener)
+        if qbit_login_ok(st, body):
+            http("POST", base + "/api/v2/app/setPreferences", form={"json": json.dumps({"web_ui_password": app_password()})},
+                 headers=hdr, opener=opener)
+            ok("qbittorrent: login changed to the new app password")
     if not qbit_login_ok(st, body):
         return warn(f"qbittorrent: login failed ({st} {str(body)[:60]}) – was the config created before nebula?")
     dl = env("DL_TORRENTS", "torrents")
@@ -999,8 +1088,18 @@ def wire_qbit() -> None:
             http("POST", base + "/api/v2/torrents/createCategory",
                  form={"category": cat, "savePath": f"/data/{dl}/{cat}"}, headers=hdr, opener=opener)
     prefs = {"save_path": f"/data/{dl}", "temp_path_enabled": False, "web_ui_host_header_validation_enabled": False}
+    if host_net():
+        # every app on this server reaches qBittorrent from the server's own IP: one app with
+        # a stale password would get that IP banned for an hour, and with it every other app
+        prefs.update(bypass_auth_subnet_whitelist_enabled=True, bypass_auth_subnet_whitelist=f"{env('HOST_IP')}/32")
     http("POST", base + "/api/v2/app/setPreferences", form={"json": json.dumps(prefs)}, headers=hdr, opener=opener)
     ok("qbittorrent: categories tv/movies/music ready")
+    if host_net():
+        st, body = http("POST", f"http://{env('HOST_IP')}:{CATALOG['qbittorrent']['port']}/api/v2/auth/login",
+                        form={"username": app_user(), "password": app_password()}, headers=hdr)
+        if st == 403 and "banned" in str(body):
+            info("qbittorrent: the server's own IP was banned (old password) – restarting it to clear that")
+            docker("restart", "qbittorrent")
 
 
 def wire_sab() -> None:
@@ -1008,6 +1107,12 @@ def wire_sab() -> None:
     url = f"{local_url('sabnzbd')}/api?mode=version&output=json&apikey={key}"
     if wait_for(url, what="sabnzbd"):
         ok("sabnzbd: API key verified")
+        if app_password_changed():
+            for kw, val in (("username", app_user()), ("password", app_password())):
+                q = urllib.parse.urlencode({"mode": "set_config", "section": "misc", "keyword": kw, "value": val,
+                                            "output": "json", "apikey": key})
+                http("GET", f"{local_url('sabnzbd')}/api?{q}")
+            ok("sabnzbd: login changed to the new app password")
         # the categories the apps send downloads with (also on a SABnzbd set up before nebula)
         _, have = http("GET", f"{local_url('sabnzbd')}/api?mode=get_cats&output=json&apikey={key}")
         have = set((have or {}).get("categories") or []) if isinstance(have, dict) else set()
@@ -1016,8 +1121,34 @@ def wire_sab() -> None:
                 q = urllib.parse.urlencode({"mode": "set_config", "section": "categories", "keyword": cat,
                                             "dir": cat, "output": "json", "apikey": key})
                 http("GET", f"{local_url('sabnzbd')}/api?{q}")
-        if not env("USENET_HOST"):
+        if env("USENET_HOST"):
+            sab_ensure_server(key)
+        else:
             warn("sabnzbd: no usenet server configured – add one in SABnzbd (Config > Servers)")
+
+
+def sab_ensure_server(key: str) -> None:
+    """The usenet server from USENET_* – also on a SABnzbd that was set up earlier
+    (preseed only writes it into a brand-new sabnzbd.ini)."""
+    base = local_url("sabnzbd")
+    host = env("USENET_HOST")
+    _, cfg = http("GET", f"{base}/api?mode=get_config&section=servers&output=json&apikey={key}")
+    servers = ((cfg or {}).get("config") or {}).get("servers") or [] if isinstance(cfg, dict) else []
+    if any(srv.get("host") == host for srv in servers):
+        return
+    q = urllib.parse.urlencode({
+        "mode": "set_config", "section": "servers", "keyword": host, "name": host, "displayname": host,
+        "host": host, "port": env("USENET_PORT", "563"), "username": env("USENET_USERNAME"),
+        "password": env("USENET_PASSWORD"), "connections": env("USENET_CONNECTIONS", "20"),
+        "ssl": 1 if truthy(env("USENET_SSL", "yes")) else 0, "ssl_verify": 2, "enable": 1,
+        "output": "json", "apikey": key})
+    st, _ = http("GET", f"{base}/api?{q}")
+    _, cfg = http("GET", f"{base}/api?mode=get_config&section=servers&output=json&apikey={key}")
+    servers = ((cfg or {}).get("config") or {}).get("servers") or [] if isinstance(cfg, dict) else []
+    if any(srv.get("host") == host for srv in servers):
+        ok(f"sabnzbd: usenet server {host} added")
+    else:
+        warn(f"sabnzbd: adding the usenet server {host} failed ({st}) – add it in SABnzbd (Config > Servers)")
 
 
 # --------------------------------------------------------------------------- Bazarr
@@ -1130,7 +1261,7 @@ def cmd_plex_login(timeout: int = 600) -> int:
     print(_c("1", "  Sign in to Plex") + " (your Plex Pass account):")
     print(f"    1. Open {_c('1;36', 'https://plex.tv/link')} on your phone or computer and sign in as usual")
     print(f"    2. Enter this code:  {_c('1;35', ' '.join(pin['code']))}")
-    print("    Waiting for you... (Ctrl-C to skip; run `sudo nebula plex-login` later)", flush=True)
+    print(f"    Waiting for you... (Ctrl-C to skip; run `{nebula_cmd()} plex-login` later)", flush=True)
     deadline = time.time() + timeout
     try:
         while time.time() < deadline:
@@ -1393,7 +1524,7 @@ def _seerr_arr(sr: Seerr, app: str) -> None:
     if st == 200 and isinstance(existing, list) and existing:
         return
     c = CATALOG[app]
-    conn = {"hostname": internal_host(app), "port": c["cport"], "apiKey": S.get(api_key_name(app)),
+    conn = {"hostname": internal_host(app), "port": internal_port(app), "apiKey": S.get(api_key_name(app)),
             "useSsl": False, "baseUrl": ""}
     st, test = sr.call("POST", f"/settings/{app}/test", conn)
     if st != 200 or not isinstance(test, dict):
@@ -1607,7 +1738,7 @@ def proxy_targets() -> list[tuple[str, str, int]]:
         if app == "npm":
             out.append((CATALOG[app]["sub"], "npm", 81))
         else:
-            out.append((CATALOG[app]["sub"], internal_host(app), CATALOG[app]["cport"]))
+            out.append((CATALOG[app]["sub"], internal_host(app), internal_port(app)))
     if dockermgr_on():
         out.append(("dockermgr", env("HOST_IP", "127.0.0.1"), int(env("DOCKERMGR_WEB_PORT", "5050"))))
     return out
@@ -1750,13 +1881,21 @@ def wire_npm() -> None:
         for c in certs or []:
             if wildcard in c.get("domain_names", []):
                 cert_id = c["id"]
-        if not cert_id:
+        mail = env("APP_EMAIL") or npm_email()
+        if not cert_id and re.search(r"(\.(lan|local|home|internal|localdomain)|@example\.(com|org|net))$", npm_email()):
+            warn(f"npm: Let's Encrypt needs a real e-mail for the NPM login (now {npm_email()}) – "
+                 "set NPM_EMAIL in the settings and re-run: sudo nebula wire npm")
+        elif not cert_id:
             info(f"npm: requesting Let's Encrypt certificate for {wildcard} (can take a few minutes)...")
-            st, c = http("POST", base + "/nginx/certificates", headers=hdr, timeout=600, json_body={
-                "provider": "letsencrypt", "nice_name": wildcard, "domain_names": [wildcard, domain],
-                "meta": {"letsencrypt_email": env("APP_EMAIL") or npm_email(), "letsencrypt_agree": True, "dns_challenge": True,
-                         "dns_provider": "cloudflare", "propagation_seconds": 30,
-                         "dns_provider_credentials": f"dns_cloudflare_api_token = {env('CLOUDFLARE_DNS_API_TOKEN')}"}})
+            meta = {"dns_challenge": True, "dns_provider": "cloudflare", "propagation_seconds": 30,
+                    "dns_provider_credentials": f"dns_cloudflare_api_token = {env('CLOUDFLARE_DNS_API_TOKEN')}"}
+            body = {"provider": "letsencrypt", "nice_name": wildcard, "domain_names": [wildcard, domain], "meta": meta}
+            # NPM 2.17+ takes the e-mail from the admin account and rejects these two fields;
+            # older versions need them
+            st, c = http("POST", base + "/nginx/certificates", headers=hdr, timeout=600, json_body=body)
+            if st == 400 and "additional properties" in str(c):
+                meta.update(letsencrypt_email=mail, letsencrypt_agree=True)
+                st, c = http("POST", base + "/nginx/certificates", headers=hdr, timeout=600, json_body=body)
             if st in (200, 201) and isinstance(c, dict):
                 cert_id = c["id"]
                 ok(f"npm: certificate for {wildcard} issued")
@@ -1839,6 +1978,8 @@ def cmd_wire(only: list[str]) -> None:
             WIRERS[app]()
         except Exception as e:  # keep going – one app must not stop the rest
             warn(f"{app}: unexpected error while configuring: {e!r}")
+    if not only and app_password():
+        S.set("APP_PASSWORD_LAST", app_password())   # what the apps have now
 
 
 # --------------------------------------------------------------------------- Homepage
@@ -2314,7 +2455,7 @@ def cmd_summary() -> None:
         if r.returncode == 0 and len(parts) > 1:
             print(f"  Over Tailscale: http://{parts[1]}:<port> or http://{parts[0]}:<port> from any of your devices")
     if is_on("plex") and not S.get("PLEX_TOKEN"):
-        print("  Plex is not claimed yet: run `sudo nebula plex-login` (shows a plex.tv/link code)")
+        print(f"  Plex is not claimed yet: run `{nebula_cmd()} plex-login` (shows a plex.tv/link code)")
     if is_on("prowlarr") and not prowlarr_indexer_specs():
         print("  Next: add your indexers in Prowlarr – they sync to Sonarr/Radarr/Lidarr automatically.")
 
@@ -2561,6 +2702,8 @@ class Doctor:
         self.section = ""
 
     def add(self, level: str, text: str) -> None:
+        if truenas():  # the same fixes, through nebula's TrueNAS helper
+            text = text.replace("sudo nebula up", "nebula-tn up").replace("sudo nebula ", "nebula-tn ")
         self.results.append((self.section, level, text))
 
     def ok(self, t): self.add("ok", t)
@@ -2591,6 +2734,10 @@ def _run(*cmd: str, timeout: int = 15) -> tuple[int, str]:
 
 
 def _inspect(name: str) -> dict:
+    if truenas():      # just what the doctor reads: State.Status
+        state = truenas_app_state(TRUENAS_APP_OF.get(name, name))
+        status = {"RUNNING": "running", "STOPPED": "exited", "CRASHED": "dead", "DEPLOYING": "starting"}
+        return {"State": {"Status": status.get(state, state.lower())}} if state else {}
     rc, out = _run("docker", "inspect", name)
     try:
         return json.loads(out)[0] if rc == 0 else {}
@@ -2705,6 +2852,15 @@ def doctor_app_api(d: Doctor, app: str) -> None:
     t = c["title"]
     if app in ARR_APPS:
         a = Arr(app)
+        # its health list is only refreshed now and then: re-check first, so a fixed
+        # problem (e.g. a folder made since) doesn't still show
+        st, cmd = a.call("POST", "/command", {"name": "CheckHealth"}, timeout=15)
+        if st in (200, 201) and isinstance(cmd, dict) and cmd.get("id"):
+            for _ in range(10):
+                _, cur = a.call("GET", f"/command/{cmd['id']}", timeout=15)
+                if not isinstance(cur, dict) or cur.get("status") in ("completed", "failed", "aborted"):
+                    break
+                time.sleep(1)
         st, health = a.call("GET", "/health", timeout=15)
         if st != 200:
             return d.bad(f"{t}: API not answering ({st}) – check its API key in {app_data(app)}/config.xml")
@@ -2829,6 +2985,22 @@ def plex_remote_check(d, t: str, tok: str) -> None:
     d.warn(f"{t}: remote access not working ({acct.get('mappingError') or state}) – {hint}")
 
 
+def doctor_truenas_system(d: Doctor) -> None:
+    """TrueNAS: pool health, the apps pool and the web UI's ports (NPM needs 80/443)."""
+    pools = midclt("pool.query", [], {"select": ["name", "status", "healthy"]})
+    if not isinstance(pools, list):
+        return d.bad("Can't reach the TrueNAS middleware (midclt) – is this user an admin?")
+    for pool in pools:
+        (d.ok if pool.get("healthy") else d.bad)(f"Pool {pool['name']}: {pool.get('status', '?')}")
+    dc = midclt("docker.config") or {}
+    (d.ok if dc.get("pool") else d.bad)(f"Apps pool: {dc.get('pool') or 'not set – nebula-tn apply --only docker'}")
+    if is_on("npm"):
+        g = midclt("system.general.config") or {}
+        busy = {g.get("ui_port"), g.get("ui_httpsport")} & {80, 443}
+        (d.bad if busy else d.ok)(f"TrueNAS web UI on {g.get('ui_port')}/{g.get('ui_httpsport')}" +
+                                  (" – NPM needs 80/443: nebula-tn apply --only ui" if busy else ""))
+
+
 def cmd_doctor() -> int:
     d = Doctor()
     # System
@@ -2842,12 +3014,14 @@ def cmd_doctor() -> int:
         free = sv.f_bavail * sv.f_frsize / 1e9
         msg = f"Disk {path}: {used}% used ({free:.0f} GB free)"
         (d.bad if used >= int(env("DISK_WARN_PERCENT", "90")) else d.ok)(msg)
-    for timer, wanted in (("nebula-mount-guard.timer", bool(mountpoints())), ("nebula-monitor.timer", True),
+    if truenas():
+        doctor_truenas_system(d)
+    for timer, wanted in () if truenas() else (("nebula-mount-guard.timer", bool(mountpoints())), ("nebula-monitor.timer", True),
                           ("nebula-cleanup.timer", True), ("nebula-backup.timer", truthy(env("BACKUP", "no")))):
         if wanted:
             rc, _ = _run("systemctl", "is-active", "--quiet", timer)
             (d.ok if rc == 0 else d.bad)(f"{timer}: {'active' if rc == 0 else 'NOT active – sudo nebula deploy'}")
-    rc, kernel = _run("uname", "-r")
+    rc, kernel = _run("uname", "-r") if not truenas() else (1, "")
     def vkey(v: str):        # version order, so 6.12.115 > 6.12.33
         return [int(x) if x.isdigit() else x for x in re.split(r"(\d+)", v)]
     vm = sorted((p.name[8:] for p in Path("/boot").glob("vmlinuz-*")), key=vkey)
@@ -2876,7 +3050,10 @@ def cmd_doctor() -> int:
                 d.bad(f"No HTTPS certificate on home.{domain} – check Nginx Proxy Manager > SSL Certificates")
             else:
                 (d.ok if days >= 14 else d.warn)(f"Certificate *.{domain}: {days} days left")
-    if truthy(env("TAILSCALE", "no")):
+    if truthy(env("TAILSCALE", "no")) and truenas():
+        st = truenas_app_state("tailscale")
+        (d.ok if st == "RUNNING" else d.bad)("Tailscale app: " + (st.lower() if st else "not installed – nebula-tn apply --only apps"))
+    elif truthy(env("TAILSCALE", "no")):
         rc, out = _run("tailscale", "status", "--json")
         try:
             ts = json.loads(out) if rc == 0 else {}
@@ -2891,7 +3068,8 @@ def cmd_doctor() -> int:
         else:
             d.bad("Tailscale not connected – sudo nebula deploy --only tailscale")
 
-    doctor_nas(d)
+    if not truenas():
+        doctor_nas(d)
     doctor_apps(d)
 
     # Backups
@@ -2917,7 +3095,7 @@ def cmd_doctor() -> int:
 
     # UPS + alerts
     d.section = "Power & alerts"
-    if env("UPS_MODE", "none") in ("usb", "nas"):
+    if env("UPS_MODE", "none") in ("usb", "nas") and not truenas():
         target = (Path("/etc/nut/nebula.env").read_text().split("UPS_TARGET=")[-1].splitlines()[0]
                   if Path("/etc/nut/nebula.env").exists() else "ups@localhost")
         rc, status = _run("upsc", target.strip("'\""), "ups.status")

@@ -1,0 +1,23 @@
+# Tailscale on TrueNAS (TrueNAS-only app). Joins with a one-time auth key – nebula-tn makes
+# one itself when TS_API_KEY is set, or: nebula-tn secret TS_AUTHKEY. Advertises the LAN
+# as a subnet route so the whole home network is reachable over the tailnet.
+services:
+  tailscale:
+    image: tailscale/tailscale:latest
+    container_name: tailscale
+    restart: unless-stopped
+    environment:
+      - TS_AUTHKEY=${TS_AUTHKEY}
+      - TS_STATE_DIR=/var/lib/tailscale
+      - TS_HOSTNAME=${TS_HOSTNAME}
+      - TS_USERSPACE=false
+      - TS_ROUTES=${TS_ROUTES}
+    volumes:
+      - ./state:/var/lib/tailscale
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    cap_add:
+      - NET_ADMIN
+      - NET_RAW
+    labels:
+      - nebula.app=tailscale

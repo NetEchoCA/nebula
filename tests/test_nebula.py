@@ -51,6 +51,7 @@ def load_engine(tmp: Path, **overrides):
         "LIB_MOVIES": "media/movies", "LIB_TV": "media/tv", "LIB_MUSIC": "media/music",
         "DL_TORRENTS": "torrents", "DL_USENET": "usenet",
         "QBIT_VPN": "no", "DOMAIN": "", "USENET_HOST": "",
+        "PLATFORM": "", "APP_NETWORK": "",
         "NEBULA_GPU": '{"vaapi": false, "nvidia": false, "nvidia_card": false}',
     }
     env.update(overrides)
