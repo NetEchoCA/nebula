@@ -63,7 +63,7 @@ CMDS = {
     ("docker", "network", "inspect", "nebula"): json.dumps([{"Driver": "bridge", "Labels": {}, "IPAM": {"Config": [{"Subnet": "172.30.0.0/16", "Gateway": "172.30.0.1"}]}}]),
     ("docker", "network", "inspect", "media_network"): json.dumps([{"Driver": "bridge", "Labels": {}, "IPAM": {"Config": []}}]),
     ("docker", "network", "inspect", "plex_default"): json.dumps([{"Driver": "bridge", "Labels": {"com.docker.compose.network": "default"}, "IPAM": {"Config": []}}]),
-    ("docker", "ps", "--format", '{{.Label "com.docker.compose.project.working_dir"}}'): "/srv/docker/plex\n/srv/docker/sonarr\n/srv/docker/qbittorrent\n/srv/docker/qbittorrent\n/elsewhere/x\n",
+    ("docker", "ps", "--format", '{{.Label "com.docker.compose.project.working_dir"}}'): "/srv/docker/plex\n/home/abhay/docker/sonarr\n/srv/docker/qbittorrent\n/srv/docker/qbittorrent\n/elsewhere/x\n",
     ("apt-mark", "showmanual"): "webmin\ncockpit-ws\ndocker-ce\ngrub-efi-amd64\niperf3\nufw\n",
     ("systemctl", "is-enabled", "homelab-ai.service"): "enabled\n",
     ("hostname", "-s"): "PlexServer\n",
@@ -77,7 +77,10 @@ class Machine(unittest.TestCase):
         self.old = self.tmp / "old"
         for path, text in OLD.items():
             write(self.old, path, text, 0o600 if "shadow" in path or "key" in path or "smbcred" in path else 0o644)
-        os.symlink("/srv/docker", self.old / "home/abhay/docker") if (self.old / "home/abhay").mkdir(parents=True) is None else None
+        (self.old / "home/abhay").mkdir(parents=True)
+        os.symlink("/srv/docker", self.old / "home/abhay/docker")
+        # inside the fake root the link must resolve there too (sonarr was started from ~/docker)
+        (self.old / "srv/docker").mkdir(parents=True)
         self.m = load(self.old)
         self.m.run = lambda cmd, **kw: CMDS.get(tuple(cmd), "")
         self.out = self.tmp / "machine"

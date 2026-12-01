@@ -1345,5 +1345,25 @@ class WireTests(EngineTest):
             srv.server_close()
 
 
+class AdoptedDoctorTests(EngineTest):
+    def test_apps_started_from_the_old_path_count(self):   # like Sarah's: ~/docker -> /srv/docker
+        stack = self.tmp / "srv" / "docker"
+        for app in ("plex", "sonarr"):
+            (stack / app).mkdir(parents=True)
+            (stack / app / "compose.yml").write_text("services: {}\n")
+        old = self.tmp / "home" / "sarah" / "docker"
+        old.parent.mkdir(parents=True)
+        old.symlink_to(stack)
+        n = load_engine(self.tmp, STACK_DIR=str(stack))
+        ps = f"plex|running|Up 23 hours|{old}/plex\nsonarr|exited|Exited (1)|{stack}/sonarr\n"
+        n._run = lambda *a, **kw: (0, ps)
+        d = n.Doctor()
+        n.doctor_adopted_apps(d)
+        texts = [t for _, _, t in d.results]
+        self.assertIn("plex: running", texts)
+        self.assertTrue(any(t.startswith("sonarr: Exited") for t in texts))
+        self.assertFalse(any("no containers" in t for t in texts))
+
+
 if __name__ == "__main__":
     unittest.main()

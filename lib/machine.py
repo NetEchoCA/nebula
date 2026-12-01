@@ -81,6 +81,22 @@ def warn(msg: str) -> None:
             fh.write(msg + "\n")
 
 
+def resolve(path: str) -> str:
+    """PATH with its links followed, as the live system sees it (links pointing to an
+    absolute path stay inside ROOT, so tests with a fake root work the same)."""
+    parts, out, hops = [x for x in path.split("/") if x], "", 0
+    while parts:
+        cur = f"{out}/{parts.pop(0)}"
+        if os.path.islink(p(cur)) and hops < 40:
+            hops += 1
+            t = os.readlink(p(cur))
+            parts = [x for x in (t if t.startswith("/") else f"{out}/{t}").split("/") if x] + parts
+            out = ""
+            continue
+        out = os.path.normpath(cur)
+    return out or "/"
+
+
 def ls(path: str) -> list[str]:
     """Names in a folder of the live system ([] if it's missing or unreadable)."""
     try:
@@ -203,10 +219,12 @@ def docker_state() -> dict:
                      "compose": bool(labels.get("com.docker.compose.network")),
                      "subnet": cfg.get("Subnet", ""), "gateway": cfg.get("Gateway", "")})
     running = set()
+    root = resolve(DOCKER_ROOT).rstrip("/")
     for wd in run(["docker", "ps", "--format", '{{.Label "com.docker.compose.project.working_dir"}}']).split("\n"):
-        wd = wd.strip()
-        if wd.startswith(DOCKER_ROOT.rstrip("/") + "/"):
-            running.add(wd[len(DOCKER_ROOT.rstrip("/")) + 1:].split("/")[0])
+        # links resolved: apps started before a move (~/docker -> /srv/docker) carry the old path
+        wd = resolve(wd.strip()) if wd.strip() else ""
+        if wd.startswith(root + "/"):
+            running.add(wd[len(root) + 1:].split("/")[0])
     return {"networks": nets, "running": sorted(running)}
 
 

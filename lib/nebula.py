@@ -2782,10 +2782,17 @@ def doctor_adopted_apps(d: Doctor) -> None:
     root = paths()["stack"]
     folders = sorted(p for p in root.iterdir() if p.is_dir() and any(
         (p / f).exists() for f in ("compose.yml", "compose.yaml", "docker-compose.yml", "docker-compose.yaml")))
+    # by the folder the containers were started from, with links resolved: apps started
+    # before a move (e.g. /home/sarah/docker -> /srv/docker) carry the old path
+    rc, out = _run("docker", "ps", "-a", "--format",
+                   '{{.Names}}|{{.State}}|{{.Status}}|{{index .Labels "com.docker.compose.project.working_dir"}}')
+    by_dir: dict[str, list[list[str]]] = {}
+    for r in out.splitlines():
+        parts = r.split("|")
+        if len(parts) == 4 and parts[3]:
+            by_dir.setdefault(os.path.realpath(parts[3]), []).append(parts[:3])
     for folder in folders:
-        rc, out = _run("docker", "ps", "-a", "--filter", f"label=com.docker.compose.project.working_dir={folder}",
-                       "--format", "{{.Names}}|{{.State}}|{{.Status}}")
-        rows = [r.split("|") for r in out.splitlines() if r.count("|") == 2]
+        rows = by_dir.get(os.path.realpath(folder), [])
         if not rows:
             d.warn(f"{folder.name}: no containers (never started?) – start it in dockermgr-web")
             continue
