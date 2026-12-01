@@ -8,10 +8,13 @@
 #   nebula-backup check          verify the backup data (reads a sample)
 #   nebula-backup key            show the SSH key + the command to run on the second server
 #   nebula-backup password       change the backup password (both copies)
-#   nebula-backup restore [NAME] put a server's app folders + app data back in place
-#                                (used by the installer when you restore; NAME = old server)
+#   nebula-backup restore [NAME] [--offsite]
+#                                put a server's app folders + app data back in place (used by
+#                                the installer when you restore; NAME = old server; --offsite =
+#                                from the second copy, e.g. on nova, instead of the NAS)
 #
-# What is backed up: /etc/nebula (config + secrets), the app folders (DOCKER_ROOT),
+# What is backed up: /etc/nebula (config + secrets), the machine itself (users, SSH host
+# keys, network, software added by hand – lib/machine.py), the app folders (DOCKER_ROOT),
 # each app's appdata (the app is stopped for a few seconds so its database is
 # consistent) and an Immich database dump. Caches, logs, Plex's metadata/thumbnail
 # cache and the *arr apps' own backup zips are left out. Photos/media are on the NAS
@@ -131,6 +134,9 @@ repo_bytes() { restic stats --mode raw-data --json 2>/dev/null | python3 -c 'imp
 cmd_run() {
   exec 8>"$STATE/backup.lock"
   flock -n 8 || { log "another backup is running"; return 0; }
+  if [[ -f $STATE/restore-pending ]]; then
+    log "This server is being restored from its backup – no backup until that's finished"; return 0
+  fi
   local t0; t0=$(date +%s)
   command -v restic >/dev/null || { fail_alert backup-failed "Backup failed" "restic is not installed (run: nebula deploy --only backup)"; return 1; }
   [[ -n $RESTIC_PASSWORD ]] || { fail_alert backup-failed "Backup failed" "No BACKUP_PASSWORD in $NEBULA_CONF"; return 1; }
@@ -159,11 +165,28 @@ cmd_run() {
     fi
   fi
 
-  # 1. system: config, secrets, app folders (compose files, your own apps), the Immich dump
-  # (adopted servers: the app folders go in per app below, with their data)
+  # The machine itself, so a new server can be rebuilt "as if nothing happened"
+  if python3 "$NEBULA_SRC/lib/machine.py" capture "$STAGING/machine" >"$STAGING/machine.log" 2>&1; then
+    log "$(tail -1 "$STAGING/machine.log")"
+  else
+    log "Couldn't record the machine's setup: $(tail -3 "$STAGING/machine.log" | tr '\n' ' ')"; errors=$((errors + 1))
+  fi
+
+  # 1. system: config, secrets, the machine, app folders (compose files, your own apps), the Immich dump
+  # (adopted servers: each app folder goes in below, with its data; folders and files in
+  # DOCKER_ROOT that aren't an app – e.g. a config folder another app mounts – go in here)
   # shellcheck disable=SC2153  # NEBULA_ETC comes from lib/common.sh
   local -a sys_paths=("$NEBULA_ETC" "$STAGING")
-  ((ADOPTED_LAYOUT)) || sys_paths+=("$STACK_DIR")
+  if ((ADOPTED_LAYOUT)); then
+    local apps_now e
+    apps_now=" $(nebula_apps 2>/dev/null | tr '\n' ' ') "
+    for e in "$STACK_DIR"/* "$STACK_DIR"/.[!.]*; do
+      [[ -e $e ]] || continue
+      [[ $apps_now == *" $(basename "$e") "* ]] || sys_paths+=("$e")
+    done
+  else
+    sys_paths+=("$STACK_DIR")
+  fi
   if restic backup --host "$NAME" --tag nebula --tag system --exclude-file "$excl" --quiet "${sys_paths[@]}"; then
     log "System settings backed up"
   else
@@ -317,34 +340,52 @@ cmd_password() {
 }
 
 # Restore the app folders (DOCKER_ROOT, incl. your own apps), the Immich dump and every
-# app's data from the latest snapshots of NAME. Apps must not be running.
+# app's data from the latest snapshots of NAME – from the NAS, or with --offsite from the
+# second copy. Apps must not be running.
 cmd_restore() {
-  local from=${1:-$NAME} app tag d ids
-  share_ok || { log "NAS share $SHARE isn't mounted – can't restore"; return 1; }
-  [[ -f $REPO/config || $from != "$NAME" ]] || { log "No backup at $REPO"; return 1; }
-  export RESTIC_REPOSITORY="$SHARE/${BACKUP_PATH:-backups/nebula}/$from"
-  log "Restoring from $RESTIC_REPOSITORY"
-  if restic restore latest --host "$from" --tag system --target / \
-       --include "$STACK_DIR" --include "$STAGING" --quiet; then
+  local from="" offsite=0 a app d ids
+  local -a so=()
+  for a in "$@"; do
+    case $a in --offsite) offsite=1 ;; *) from=$a ;; esac
+  done
+  from=${from:-$NAME}
+  if ((offsite)); then
+    [[ -n ${BACKUP_SECONDARY:-} ]] || { log "No second copy configured (BACKUP_SECONDARY)"; return 1; }
+    export RESTIC_REPOSITORY="$BACKUP_SECONDARY"
+    mapfile -t so < <(secondary_opts)
+    log "Restoring from the second copy ($SECONDARY_SHOWN)"
+  else
+    share_ok || { log "NAS share $SHARE isn't mounted – can't restore"; return 1; }
+    export RESTIC_REPOSITORY="$SHARE/${BACKUP_PATH:-backups/nebula}/$from"
+    [[ -f $RESTIC_REPOSITORY/config ]] || { log "No backup at $RESTIC_REPOSITORY"; return 1; }
+    log "Restoring from $RESTIC_REPOSITORY"
+  fi
+  if restic "${so[@]}" restore latest --host "$from" --tag system --target / \
+       --include "$STACK_DIR" --include "$STAGING" --quiet >/dev/null; then
     log "App folders restored"
   else
     log "Restoring the app folders failed"; return 1
   fi
-  ids="$(restic snapshots --host "$from" --json 2>/dev/null | python3 -c '
+  ids="$(restic "${so[@]}" snapshots --host "$from" --json 2>/dev/null | python3 -c '
 import json, sys
 print("\n".join(sorted({t[4:] for s in json.load(sys.stdin) for t in s.get("tags", []) if t.startswith("app:")})))')"
+  local failed=0
   while IFS= read -r app; do
     [[ -n $app ]] || continue
-    if restic restore latest --host "$from" --tag "app:$app" --target / --quiet; then
-      while IFS= read -r d; do
-        if [[ -d $d ]]; then chown -R "$PUID:$PGID" "$d"; fi
-      done < <(app_dirs "$app")
+    if restic "${so[@]}" restore latest --host "$from" --tag "app:$app" --target / --quiet >/dev/null; then
+      # restic keeps owners (the users are recreated with the same IDs); nebula-built
+      # servers' app data is made the admin's again in case the IDs differ
+      if ! is_yes "${ADOPTED:-no}"; then
+        while IFS= read -r d; do
+          if [[ -d $d ]]; then chown -R "$PUID:$PGID" "$d"; fi
+        done < <(app_dirs "$app")
+      fi
       log "$app data restored"
     else
-      log "Restoring $app failed"
+      log "Restoring $app failed"; failed=$((failed + 1))
     fi
   done <<<"$ids"
-  return 0
+  ((failed == 0))
 }
 
 case ${1:-} in
@@ -355,5 +396,5 @@ case ${1:-} in
   check) restic check --read-data-subset=5% ;;
   key) cmd_key ;;
   password) cmd_password ;;
-  *) sed -n '2,13p' "$SELF" | sed 's/^# \{0,1\}//'; exit 1 ;;
+  *) sed -n '2,15p' "$SELF" | sed 's/^# \{0,1\}//'; exit 1 ;;
 esac

@@ -35,6 +35,12 @@ BACKUP_SECONDARY="$T/second/repo"
 SERVER_HOSTNAME=nebula-test
 EOF
 printf '#!/bin/sh\necho "$*" >> "%s/sent"\n' "$T" >"$T/notify"; chmod +x "$T/notify"
+# the machine profile is read from a fake root, not this computer
+mkdir -p "$T/root/etc/ssh" "$T/root/home/netecho/.ssh"
+printf 'netecho:x:1000:1000::/home/netecho:/bin/bash\n' >"$T/root/etc/passwd"
+printf 'netecho:x:1000:\ndockeradmin:x:1003:netecho\n' >"$T/root/etc/group"
+echo hostkey >"$T/root/etc/ssh/ssh_host_ed25519_key"; echo key >"$T/root/home/netecho/.ssh/authorized_keys"
+export NEBULA_MACHINE_ROOT="$T/root"
 export NEBULA_ETC="$T/etc" NEBULA_CONF="$T/etc/nebula.conf" NEBULA_SECRETS="$T/etc/secrets.env" \
        NEBULA_STATE="$T/state" NEBULA_LOG="$T/log" NEBULA_NOTIFY="$T/notify" \
        NEBULA_BACKUP_NO_MOUNTCHECK=1 RESTIC_CACHE_DIR="$T/cache"
@@ -57,10 +63,17 @@ plex="$(restic ls latest --tag app:plex | grep -cE 'Metadata|/Cache' || true)"
 check "plex: metadata + cache left out" "$plex" "0"
 truth "plex: database kept" grep -q 'com.plexapp.plugins.library.db' <(restic ls latest --tag app:plex)
 truth "system: config backed up" grep -q "$T/etc/nebula.conf" <(restic ls latest --tag system)
+truth "system: machine profile backed up" grep -q "backup-staging/machine/profile.json" <(restic ls latest --tag system)
+truth "system: SSH host key kept" grep -q "machine/files/etc/ssh/ssh_host_ed25519_key" <(restic ls latest --tag system)
 second="$(RESTIC_REPOSITORY="$T/second/repo" restic snapshots --json | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))')"
 check "second copy has the same snapshots" "$second" "6"
 truth "success recorded" test -e "$T/state/backup-last-success"
 
+touch "$T/state/restore-pending"
+before="$(restic snapshots --json | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))')"
+bash bin/nebula-backup run >"$T/run3.log" 2>&1
+check "no backup while a restore is unfinished" "$(restic snapshots --json | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))')" "$before"
+rm -f "$T/state/restore-pending"
 mkdir -p "$T/restore"
 restic restore latest --tag app:sonarr --target "$T/restore" >/dev/null
 check "restore brings the data back" "$(cat "$T/restore$T/appdata/sonarr/sonarr.db")" "db"
@@ -73,6 +86,12 @@ check "restore: sonarr database back" "$(cat "$T/appdata/sonarr/sonarr.db" 2>/de
 check "restore: plex settings back" "$(cat "$P/Preferences.xml" 2>/dev/null)" "prefs"
 check "restore: app folder back" "$(cat "$T/home/docker/sonarr/compose.yml" 2>/dev/null)" "services: {}"
 truth "restore: excluded logs not invented" test ! -e "$T/appdata/sonarr/logs/sonarr.txt"
+# the NAS copy is unusable: the same from the second copy
+rm -rf -- "$T/appdata/sonarr" "$T/home/docker/sonarr"
+bash bin/nebula-backup restore nebula-test --offsite >"$T/restore2.log" 2>&1 || { cat "$T/restore2.log"; echo "FAIL offsite restore"; fail=1; }
+check "offsite restore: sonarr database back" "$(cat "$T/appdata/sonarr/sonarr.db" 2>/dev/null)" "db"
+check "offsite restore: app folder back" "$(cat "$T/home/docker/sonarr/compose.yml" 2>/dev/null)" "services: {}"
+truth "offsite restore: said where from" grep -q "second copy" "$T/restore2.log"
 export RESTIC_REPOSITORY="$T/nas/backups/nebula/nebula-test" RESTIC_PASSWORD='Admin Pass 1!'
 
 # offline share: nothing written, one alert

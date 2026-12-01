@@ -9,7 +9,8 @@
 #   --adopt   bring an existing (non-nebula) Docker server up to date: guard, backups,
 #             alerts, UPS, cleanup, doctor – its apps, users, Docker and network stay as they are
 #
-# Steps (in order): base network users tailscale nas ups docker stack dockermgr backup
+# Steps (in order): machine base network users tailscale nas ups docker stack dockermgr backup finish
+# (machine and finish only do something while restoring a server from its backup)
 set -Eeuo pipefail
 
 NEBULA_SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -20,9 +21,14 @@ source "$NEBULA_SRC/lib/common.sh"
 source "$NEBULA_SRC/lib/wizard.sh"
 # shellcheck source=lib/adopt.sh
 source "$NEBULA_SRC/lib/adopt.sh"
+# shellcheck source=lib/restore.sh
+source "$NEBULA_SRC/lib/restore.sh"
 
-ALL_STEPS=(base network users tailscale nas ups docker stack dockermgr backup)
+ALL_STEPS=(machine base network users tailscale nas ups docker stack dockermgr backup finish)
 ADOPT_STEPS=(base nas ups dockermgr dashboard backup)
+# An adopted server rebuilt on new hardware from its backup: the machine comes back first
+# (users, SSH keys, software), then Docker, and its own app folders are restored and started
+REBUILD_STEPS=(machine base network tailscale nas ups docker apps dockermgr dashboard backup finish)
 ONLY="" SKIP="" CONFIG_SRC="" RECONFIGURE=0 ADOPT=0 PRESET=""
 
 usage() { sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
@@ -83,7 +89,9 @@ fi
 load_config
 validate_config
 # An adopted server only gets the steps that don't touch its apps, Docker or network
-if is_yes "${ADOPTED:-no}"; then ALL_STEPS=("${ADOPT_STEPS[@]}"); fi
+if is_yes "${ADOPTED:-no}"; then
+  if restoring; then ALL_STEPS=("${REBUILD_STEPS[@]}"); else ALL_STEPS=("${ADOPT_STEPS[@]}"); fi
+fi
 
 want_step() {
   local s=$1

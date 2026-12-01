@@ -39,7 +39,9 @@ step_base() {
   apt_install "${pkgs[@]}"
   ok "Packages installed"
 
-  if ! is_yes "${ADOPTED:-no}" && [[ -n ${SERVER_HOSTNAME:-} && $SERVER_HOSTNAME != "$(hostname -s)" ]]; then
+  local own=1   # an adopted server keeps its own hostname/timezone – unless it's being rebuilt
+  is_yes "${ADOPTED:-no}" && ! restoring && own=0
+  if ((own)) && [[ -n ${SERVER_HOSTNAME:-} && $SERVER_HOSTNAME != "$(hostname -s)" ]]; then
     hostnamectl set-hostname "$SERVER_HOSTNAME"
     if grep -q '^127\.0\.1\.1' /etc/hosts; then
       sed -i "s/^127\.0\.1\.1.*/127.0.1.1\t$SERVER_HOSTNAME/" /etc/hosts
@@ -49,7 +51,7 @@ step_base() {
     ok "Hostname set to $SERVER_HOSTNAME"
   fi
 
-  if ! is_yes "${ADOPTED:-no}" && [[ -n ${TIMEZONE:-} ]] && [[ "$(timedatectl show -p Timezone --value 2>/dev/null)" != "$TIMEZONE" ]]; then
+  if ((own)) && [[ -n ${TIMEZONE:-} ]] && [[ "$(timedatectl show -p Timezone --value 2>/dev/null)" != "$TIMEZONE" ]]; then
     timedatectl set-timezone "$TIMEZONE"
     ok "Timezone set to $TIMEZONE"
   fi

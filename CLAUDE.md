@@ -61,6 +61,27 @@ tab the owner can type into, since it prompts for passwords:
 Check a new server: after its first backup (`sudo nebula-backup run`, or the nightly run at 04:00),
 `offsite.sh list` shows snapshots for it. On the server, `sudo nebula doctor` reports the offsite copy.
 
+## Rebuilding a dead server from its backup
+
+Debian on the new machine. During its install, create the same first user as before (e.g. `abhay`).
+Then run the one-liner and answer **yes** to "Restore a server from its nebula backup?". The full flow
+is in the README ("Rebuilding a server from its backup"); the code is in `lib/restore.sh`,
+`lib/machine.py` and the steps `machine`, `apps` and `finish`.
+
+1. **The NAS copy comes first.** The wizard falls back to nova's copy when the NAS, its login, the
+   backup password or the backup itself fails.
+2. **On nova**, the server joins Tailscale with the friend's account. Delete the old machine in the
+   admin console first, so the new one keeps its name.
+3. **nova's address.** Either fetch it (nova's SSH and sudo passwords), or paste it from
+   `offsite.sh url <name>` on the laptop.
+4. **A friend's server can't SSH to nova**, so fetching needs a Tailscale API token. The owner types it
+   at the server's hidden prompt. It's kept in memory only, used for `tailnet.py nova-ssh <ip> on/off`
+   and nothing else, and should be revoked afterwards. This is the one exception to "never put the
+   token on a friend's server".
+
+A server's backups only carry the machine profile once it runs a nebula version that has it. Check with
+`sudo nebula backup snapshots`, then `restic ls latest --tag system | grep machine/profile.json`.
+
 ## Friends on the owner's tailnet
 
 Friends are members of the owner's tailnet with their own accounts; their devices and servers
@@ -68,7 +89,7 @@ are signed in by them, and access is by person and network (groups, their subnet
 100.x address. [`tailnet.py`](tailnet.py) (run on the laptop; the owner types an API access
 token at a hidden prompt – never put it on a friend's server) edits only the policy's
 `nebula:begin/end` sections: `invite`, `add-friend`, `remove-friend`, `approve`, `show`,
-`restore`. Each change shows a diff, is validated by Tailscale with every test in the policy,
+`restore`, `nova-ssh` (used by a restore). Each change shows a diff, is validated by Tailscale with every test in the policy,
 is saved only on the owner's yes with the version check, and the previous policy is kept in
 `~/.local/share/nebula/tailnet-policy/` on that laptop.
 

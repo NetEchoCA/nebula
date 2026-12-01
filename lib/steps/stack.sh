@@ -61,11 +61,17 @@ step_stack() {
     restoring=1
     # shellcheck disable=SC1091
     source "$NEBULA_STATE/restore-pending"
-    info "Restoring ${RESTORE_FROM:-this server}'s apps from its backup (${RESTORE_SNAPSHOT_TIME:-latest})..."
-    if /usr/local/sbin/nebula-backup restore "${RESTORE_FROM:-}"; then
-      ok "App data restored"
+    local from_copy=()
+    [[ ${RESTORE_KIND:-nas} == offsite ]] && from_copy=(--offsite)
+    if [[ -n ${RESTORE_APPS_DONE:-} ]]; then
+      info "App data already restored"
     else
-      die "Restoring from the backup failed – fix the problem above, then run: nebula deploy"
+      info "Restoring ${RESTORE_FROM:-this server}'s apps from its backup (${RESTORE_SNAPSHOT_TIME:-latest})..."
+      if bash "$NEBULA_SRC/bin/nebula-backup" restore "${RESTORE_FROM:-}" "${from_copy[@]}"; then
+        ok "App data restored"; restore_mark RESTORE_APPS_DONE
+      else
+        die "Restoring from the backup failed – fix the problem above, then run: nebula deploy"
+      fi
     fi
   fi
   nebula_py render
@@ -101,11 +107,8 @@ step_stack() {
   info "Connecting apps to each other (API keys, download clients, libraries)..."
   nebula_py wire
   ok "Apps configured"
-  if ((restoring)); then
-    rm -f "$NEBULA_STATE/restore-pending" "$NEBULA_STATE/backup-staging/immich-db.sql"
-    ok "Restore of ${RESTORE_FROM:-this server} complete"
-    /usr/local/sbin/nebula-notify -t white_check_mark "Restore complete" "Restored ${RESTORE_FROM:-this server} from its backup of ${RESTORE_SNAPSHOT_TIME:-latest}." || true
-  fi
+  ((restoring)) && rm -f "$NEBULA_STATE/backup-staging/immich-db.sql"
+  return 0
 }
 
 # Load the Immich database dump into a fresh Postgres before Immich starts

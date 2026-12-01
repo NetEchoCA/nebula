@@ -23,6 +23,9 @@ version is kept in ~/.local/share/nebula/tailnet-policy/ (restore puts one back)
     tailnet.py invite EMAIL                          invite link for a friend (member role)
     tailnet.py approve DEVICE [ROUTE,...]            key expiry off, device + routes approved
     tailnet.py restore FILE                          put a saved policy back
+    tailnet.py nova-ssh IP on|off [--yes]            let the friend whose home network has IP SSH
+                                     to nova for a moment (a restore fetching its offsite login), and
+                                     take it away again
 
 The API access token (admin console > Settings > Keys > Generate access token – short
 expiry is fine) is typed at a hidden prompt, or taken from $TS_API_KEY. It's never saved.
@@ -364,6 +367,31 @@ def cmd_add_friend(ts, name, email, subnet, nova, dry, yes, setup_ssh=False):
     return 0 if changed or dry else 0
 
 
+def cmd_nova_ssh(ts, ip, state, yes):
+    """The temporary tcp:22 grant to nova for the friend whose home network holds IP –
+    used by a restore on that friend's new server, then removed again."""
+    if state not in ("on", "off"):
+        raise Refuse("nova-ssh IP on|off")
+    try:
+        addr = ipaddress.ip_address(ip)
+    except ValueError:
+        raise Refuse(f"{ip} isn't an IP address")
+    text, _ = ts.policy()
+    hits = [(n, f) for n, f in friends_in(text).items()
+            if any(addr in ipaddress.ip_network(s, strict=False) for s in f["subnets"])]
+    if not hits:
+        raise Refuse(f"{ip} isn't on any friend's home network in the policy – a server on your own "
+                     "network reaches nova already (your account isn't limited)")
+    name, f = hits[0]
+    if len(f["emails"]) != 1 or len(f["subnets"]) != 1:
+        raise Refuse(f"Friend {name} has several accounts or networks – change their nova access by hand")
+    grants = parse(text).get("grants") or []
+    nova = any(f"group:{name}" in (g.get("src") or []) and "nova" in (g.get("dst") or [])
+               and "tcp:8000" in (g.get("ip") or []) for g in grants)
+    print(f"{'Opening' if state == 'on' else 'Closing'} tcp:22 to nova for {name} ({f['subnets'][0]})")
+    return cmd_add_friend(ts, name, f["emails"][0], f["subnets"][0], nova, False, yes, setup_ssh=state == "on")
+
+
 def cmd_remove_friend(ts, name, dry, yes):
     def change(text):
         if name not in friends_in(text):
@@ -462,7 +490,8 @@ def main(argv: list[str]) -> int:
     cmd, rest = args[0], args[1:]
     dry, yes = "--dry-run" in flags, "--yes" in flags
     try:
-        need = {"show": 0, "add-friend": 3, "remove-friend": 1, "invite": 1, "approve": 1, "restore": 1}
+        need = {"show": 0, "add-friend": 3, "remove-friend": 1, "invite": 1, "approve": 1, "restore": 1,
+                "nova-ssh": 2}
         if cmd not in need or len(rest) < need[cmd]:
             print(__doc__)
             return 1
@@ -480,6 +509,8 @@ def main(argv: list[str]) -> int:
             return cmd_approve(ts, rest[0], rest[1].split(",") if len(rest) > 1 else [])
         if cmd == "restore":
             return cmd_restore(ts, rest[0], yes)
+        if cmd == "nova-ssh":
+            return cmd_nova_ssh(ts, rest[0], rest[1], yes)
     except Refuse as e:
         print(f"✗ {e}", file=sys.stderr)
         return 1

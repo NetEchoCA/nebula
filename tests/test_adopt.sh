@@ -84,7 +84,8 @@ EOF
   check "sonarr folder backed up whole, logs left out" \
     "$(restic ls latest --tag app:sonarr | grep "^$T/docker/sonarr" | sed "s#$T##" | sort | tr '\n' ' ')" \
     "/docker/sonarr /docker/sonarr/compose.yml /docker/sonarr/config /docker/sonarr/config/sonarr.db "
-  check "system snapshot doesn't duplicate the app folders" "$(restic ls latest --tag system | grep -c "^$T/docker" || true)" "0"
+  check "system snapshot doesn't duplicate the app folders" "$(restic ls latest --tag system | grep -cE "^$T/docker/(sonarr|plex)" || true)" "0"
+  truth "system snapshot keeps a folder that isn't an app" grep -q "^$T/docker/notanapp\$" <(restic ls latest --tag system)
 else
   echo "restic not installed – backup part skipped"
 fi

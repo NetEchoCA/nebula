@@ -161,6 +161,8 @@ Each night at `BACKUP_TIME` (04:00), [restic](https://restic.net) backs up the f
 `<share>/backups/nebula/<server>` on the NAS:
 
 * `/etc/nebula` (config and secrets) and every app folder in `DOCKER_ROOT`;
+* the machine itself: users, SSH host keys, network, software added by hand and more (see
+  [Rebuilding a server](#rebuilding-a-server-from-its-backup));
 * each app's settings and database. Each app is stopped for a few seconds so the copy is consistent;
 * a dump of the Immich database.
 
@@ -210,20 +212,54 @@ curl -fsSL https://nebula.netecho.ca/offsite.sh | bash -s -- list
 
 Commands: `sudo nebula backup status | run | snapshots | check | key | password`.
 
-### Restoring a server
+### Rebuilding a server from its backup
 
-On a fresh Debian install, run the one-liner and answer **yes** to "Restore a server from its nebula backup
-on the NAS?". The wizard then:
+If a server dies, put Debian on the new machine, run the one-liner and answer **yes** to "Restore a
+server from its nebula backup?". It comes back as it was: same name, fixed IP, logins and passwords,
+SSH host key, Tailscale name and route, the software that had been added by hand, and every app with
+its data and settings, including Plex as the same claimed server. This works for servers nebula built
+and for adopted ones (`--adopt`).
 
-1. asks for the NAS address and login, lists its shares, and finds the servers backed up there;
-2. asks for the backup password and restores that server's settings. These include every answer it gave
-   the wizard, so nothing is asked again;
-3. asks only what may differ: the NAS login and address are taken from what you just entered, and it asks
-   whether to keep the old server's fixed IP (only if the old server is switched off).
+During the Debian install, create the same first user the old server had (e.g. `abhay`), so it gets the
+same user ID as the app files.
 
-The normal install follows. Before any app starts, it puts each app's data and the app folders back,
-reloads the Immich database from its dump, then starts and re-wires everything. Plex comes back as the
-same, already-claimed server.
+**Where the backup comes from.** The NAS copy comes first:
+
+1. The wizard asks for the NAS address and login, lists its shares, and finds the servers backed up there.
+2. It asks for the backup password and checks the backup: its structure and that a complete backup is in
+   it. It then shows the date of the latest one.
+
+If any of that fails (the NAS is down, the login or password is wrong, or the backup is damaged), or you
+answer no, it offers **nova's offsite copy** instead. You can also pick nova straight away:
+
+1. The server joins Tailscale. Sign it in with the account the old server used (for a friend's server,
+   the friend's account). Delete the old machine in the admin console first, so the new one gets its name.
+2. It gets the server's address and login on nova:
+   - **Fetch from nova.** You type nova's SSH and sudo passwords, as when the copy was set up.
+   - **For a friend's server**, which may not SSH to nova, you also type a Tailscale API access token
+     (generate one with a 1-day expiry). nebula opens tcp:22 to nova for that friend, fetches the
+     address, and closes it again (`tailnet.py nova-ssh`). The token is kept in memory only. Revoke it
+     afterwards.
+   - **Paste it instead.** On your laptop, `offsite.sh url <name>` copies the address.
+
+**What the machine brings back.** Each night's backup also records the machine itself: users with their
+user and group IDs, password hashes and `authorized_keys`, the SSH host keys, the fixed IP, the
+Tailscale name and routes, the NAS login files, the software installed by hand with its package sources
+(Webmin, Cockpit, GPU drivers…), ufw's rules, Webmin's settings, crontabs, `daemon.json`, the Docker
+networks the apps expect, which apps were running, the server's own systemd units and dockermgr-web's
+logins.
+
+The wizard then asks only whether to keep the old fixed IP (say yes only if the old server is off). The
+normal install follows:
+
+1. The old machine comes back first.
+2. Then Docker.
+3. Each app folder and its data is put back, and the apps that were running start again. On a nebula-built
+   server they're then re-wired.
+4. The Immich database is reloaded from its dump.
+
+When it's done, an alert says so. If it stops partway, fix the cause and run `sudo nebula deploy`. It
+carries on where it stopped and doesn't restore twice.
 
 ## UPS
 

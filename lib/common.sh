@@ -5,6 +5,7 @@ NEBULA_ETC="${NEBULA_ETC:-/etc/nebula}"
 NEBULA_CONF="${NEBULA_CONF:-$NEBULA_ETC/nebula.conf}"
 NEBULA_SECRETS="${NEBULA_SECRETS:-$NEBULA_ETC/secrets.env}"
 NEBULA_STATE="${NEBULA_STATE:-/var/lib/nebula}"
+RESTORE_MACHINE="$NEBULA_STATE/restore/machine"   # the old machine's profile while restoring
 NEBULA_LOG="${NEBULA_LOG:-/var/log/nebula-install.log}"
 
 # Colours whenever a person is watching: the terminal, even when the output is also piped
@@ -73,6 +74,16 @@ ask_secret() {
     [[ $__a == "$__b" ]] && { printf -v "$__var" '%s' "$__a"; return 0; }
     printf '  %sdid not match, try again%s\n' "$C_YELLOW" "$C_RESET" >/dev/tty
   done
+}
+
+# ask_secret_once VAR "Question"  – hidden input asked once: for an existing password that is
+# checked right away (the backup's, the NAS's), where typing it twice adds nothing
+ask_secret_once() {
+  local __var=$1 __q=$2 __a
+  if ! have_tty; then return 0; fi
+  printf '%s?%s %s%s%s: ' "$C_CYAN" "$C_RESET" "$C_BOLD" "$__q" "$C_RESET" >/dev/tty
+  IFS= read -rs __a </dev/tty || true; printf '\n' >/dev/tty
+  printf -v "$__var" '%s' "$__a"
 }
 
 # ask_yn VAR "Question"  – stores yes/no; default from the current value
@@ -220,6 +231,22 @@ nebula_py() {
   local wf rc=0 line
   wf="$(mktemp)"
   NEBULA_WARN_FILE="$wf" python3 "$NEBULA_SRC/lib/nebula.py" "$@" || rc=$?
+  while IFS= read -r line; do [[ -n $line ]] && NEBULA_WARNINGS+=("$line"); done <"$wf"
+  rm -f "$wf"
+  return "$rc"
+}
+
+# A server being rebuilt from its backup (the restore wizard left this; the finish step clears it)
+restoring() { [[ -f $NEBULA_STATE/restore-pending ]]; }
+
+# restore_mark KEY – note that a part of the restore is done (a re-run doesn't redo it)
+restore_mark() { restoring && printf '%s=1\n' "$1" >>"$NEBULA_STATE/restore-pending"; return 0; }
+
+# lib/machine.py (the old machine's users, software, network...); its warnings join ours
+machine_py() {
+  local wf rc=0 line
+  wf="$(mktemp)"
+  NEBULA_WARN_FILE="$wf" python3 "$NEBULA_SRC/lib/machine.py" "$@" || rc=$?
   while IFS= read -r line; do [[ -n $line ]] && NEBULA_WARNINGS+=("$line"); done <"$wf"
   rm -f "$wf"
   return "$rc"

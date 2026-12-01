@@ -10,6 +10,7 @@ run "${PYTHON:-python3}" -m unittest discover -s tests
 run bash tests/test_wizard_nas.sh
 run bash tests/test_ups.sh
 run bash tests/test_backup.sh
+run bash tests/test_restore.sh
 run bash tests/test_guard.sh
 run bash tests/test_adopt.sh
 run bash tests/test_offsite.sh

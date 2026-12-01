@@ -604,130 +604,13 @@ wizard_ups() {
   done
 }
 
-# ---- Restore: bring back a server's settings from its backup on the NAS -------
-wizard_restore() {
-  section "Restore from a backup"
-  info "Connect to the NAS that holds the backups."
-  _ensure_smbclient || die "Couldn't install smbclient to reach the NAS"
-  if ! command -v restic >/dev/null 2>&1 || ! command -v mount.cifs >/dev/null 2>&1; then
-    info "Installing restic and the SMB mount tools..."
-    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends restic cifs-utils >/dev/null 2>&1 || true
-  fi
-  if ! command -v restic >/dev/null 2>&1 || ! command -v mount.cifs >/dev/null 2>&1; then die "Couldn't install restic / cifs-utils"; fi
-
-  local auth="" PROBE_OK=0 PROBE_ERROR="" PROBE_SHARES="" again
-  while true; do
-    ask NAS_HOST "NAS address"
-    ask SMB_USERNAME "NAS username (blank = guest)"
-    [[ -n $SMB_USERNAME ]] && ask_secret SMB_PASSWORD "NAS password for $SMB_USERNAME"
-    [[ -n $auth && $auth != - ]] && rm -f "$auth"
-    auth="$(_smb_authfile)"
-    eval "$(nebula_py smb-shares "$NAS_HOST" "$auth")"
-    [[ $PROBE_OK == 1 ]] && break
-    warn "$PROBE_ERROR"
-    again=yes; ask_yn again "Try again?"
-    [[ $again == yes ]] || die "Restore cancelled"
-  done
-  [[ -n $auth && $auth != - ]] && rm -f "$auth"
-
-  local -a shares=(); local i def=1 pick share
-  mapfile -t shares <<<"$PROBE_SHARES"
-  for i in "${!shares[@]}"; do
-    tprintf '    %2d) %s\n' $((i + 1)) "${shares[$i]}"
-    case ${shares[$i],,} in backup*|media) def=$((i + 1)) ;; esac
-  done
-  ask pick "Which share has the backups?" "$def"
-  [[ $pick =~ ^[0-9]+$ ]] && ((pick >= 1 && pick <= ${#shares[@]})) || pick=$def
-  share="${shares[$((pick - 1))]}"
-
-  local work=/run/nebula-restore mnt=/run/nebula-restore/nas creds=/run/nebula-restore/creds
-  mkdir -p "$mnt"; chmod 700 "$work"
-  ( umask 077
-    printf 'username=%s
-password=%s
-' "${SMB_USERNAME:-guest}" "${SMB_PASSWORD:-}" >"$creds"
-    if [[ -n ${SMB_DOMAIN:-} ]]; then printf 'domain=%s
-' "$SMB_DOMAIN" >>"$creds"; fi )
-  mountpoint -q "$mnt" || mount -t cifs "//$NAS_HOST/$share" "$mnt" -o "credentials=$creds,ro,vers=${SMB_VERSION:-3.0}" \
-    || die "Couldn't mount //$NAS_HOST/$share"
-
-  local base="${BACKUP_PATH:-backups/nebula}" r
-  local -a servers=()
-  while true; do
-    servers=()
-    for r in "$mnt/$base"/*/config; do [[ -f $r ]] && servers+=("$(basename "$(dirname "$r")")"); done
-    ((${#servers[@]})) && break
-    warn "No nebula backups in //$NAS_HOST/$share/$base"
-    ask base "Folder inside the share that holds them (blank = cancel)" ""
-    [[ -n $base ]] || { umount "$mnt"; die "Restore cancelled"; }
-  done
-  def=1
-  for i in "${!servers[@]}"; do
-    tprintf '    %2d) %s\n' $((i + 1)) "${servers[$i]}"
-    [[ ${servers[$i]} == "$(hostname -s)" ]] && def=$((i + 1))
-  done
-  ask pick "Which server to restore?" "$def"
-  [[ $pick =~ ^[0-9]+$ ]] && ((pick >= 1 && pick <= ${#servers[@]})) || pick=$def
-  local from="${servers[$((pick - 1))]}"
-  local repo="$mnt/$base/$from" pw="" when=""
-  export RESTIC_CACHE_DIR="$work/cache"
-  while true; do
-    ask_secret pw "Backup password for $from"
-    if RESTIC_PASSWORD="$pw" restic -r "$repo" cat config >/dev/null 2>&1; then break; fi
-    warn "That password doesn't open the backup."; pw=""; have_tty || die "Wrong backup password"
-  done
-  when="$(RESTIC_PASSWORD="$pw" restic -r "$repo" snapshots --host "$from" --tag system --latest 1 --json 2>/dev/null \
-          | python3 -c 'import json,sys; s=json.load(sys.stdin); print(s[-1]["time"][:16].replace("T"," ") if s else "")' 2>/dev/null)"
-  [[ -n $when ]] || { umount "$mnt"; die "No complete backup of $from found"; }
-  ok "Latest backup of $from: $when"
-
-  info "Restoring $from's settings..."
-  RESTIC_PASSWORD="$pw" restic -r "$repo" restore latest --host "$from" --tag system \
-    --target "$work/system" --include /etc/nebula --quiet || { umount "$mnt"; die "Couldn't restore the settings"; }
-  [[ -f $work/system/etc/nebula/nebula.conf ]] || { umount "$mnt"; die "The backup has no nebula.conf"; }
-  [[ -f $NEBULA_CONF ]] && cp -a "$NEBULA_CONF" "$NEBULA_CONF.before-restore"
-  cp -a "$work/system/etc/nebula/." "$NEBULA_ETC/"
-  chmod 600 "$NEBULA_CONF" "$NEBULA_SECRETS" 2>/dev/null || true
-  umount "$mnt"; rm -rf "${work:?}/system" "${work:?}/cache" "$creds"
-
-  # Things that may differ on the new machine
-  local cur_nas=$NAS_HOST cur_user=$SMB_USERNAME cur_pass=$SMB_PASSWORD
-  # shellcheck disable=SC1090
-  source "$NEBULA_CONF"
-  local -a over=(NAS_HOST="$cur_nas" SMB_USERNAME="$cur_user" SMB_PASSWORD="$cur_pass" BACKUP_PASSWORD="$pw")
-  if is_yes "${STATIC_IP:-no}" && [[ -n ${STATIC_ADDRESS:-} ]]; then
-    local keep=yes
-    ask_yn keep "Use $from's fixed IP ${STATIC_ADDRESS%/*}? (only if the old server is switched off)"
-    if [[ $keep != yes ]]; then
-      local cur; cur="$(ip -o -4 addr show dev "$(ip -4 route show default | awk '{print $5; exit}')" 2>/dev/null | awk '{print $4; exit}')"
-      local addr=""; ask addr "Fixed address for this server" "$cur"
-      over+=(STATIC_ADDRESS="$addr")
-    fi
-  fi
-  {
-    printf '
-# >>> nebula restore (%s, from %s backup of %s) >>>
-' "$(date -I)" "$from" "$when"
-    local kv
-    for kv in "${over[@]}"; do printf '%s=%q
-' "${kv%%=*}" "${kv#*=}"; done
-    printf '# <<< nebula restore <<<
-'
-  } >>"$NEBULA_CONF"
-  mkdir -p "$NEBULA_STATE"
-  printf 'RESTORE_FROM=%q
-RESTORE_SNAPSHOT_TIME=%q
-' "$from" "$when" >"$NEBULA_STATE/restore-pending"
-  ok "Settings of $from restored – the install now rebuilds it and puts every app's data back"
-}
-
 run_wizard() {
   step "Setup wizard"
   info "Press Enter to accept the [default], or type - to leave a value empty. Everything can be changed later in $NEBULA_CONF."
 
   if [[ ! -f $NEBULA_CONF ]]; then
     local restore=no
-    ask_yn restore "Restore a server from its nebula backup on the NAS? (no = set up a new server)"
+    ask_yn restore "Restore a server from its nebula backup? (no = set up a new server)"
     if [[ $restore == yes ]]; then wizard_restore; return 0; fi
   fi
 

@@ -41,8 +41,14 @@ UNIT
   elif [[ -n ${BACKUP_SECONDARY:-} ]]; then
     ok "Offsite copy after each nightly backup: $(mask_url "$BACKUP_SECONDARY")"
   fi
-  systemctl start --no-block nebula-backup.service
-  info "First backup started in the background – check it with: sudo nebula backup status"
+  if restoring; then
+    # a rebuilt server's first backup waits until the restore is complete (the finish step),
+    # or it would be a newest copy missing what that step still puts back
+    info "First backup once the restore is finished"
+  else
+    systemctl start --no-block nebula-backup.service
+    info "First backup started in the background – check it with: sudo nebula backup status"
+  fi
 }
 
 # Offsite copy on nova, if the wizard couldn't set it up (Tailscale wasn't up yet).

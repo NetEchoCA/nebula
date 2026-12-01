@@ -154,6 +154,19 @@ class Tailnet(unittest.TestCase):
         with self.assertRaises(t.Refuse):
             t.only_sections_changed(POLICY, new)
 
+    def test_nova_ssh_for_a_restore(self):
+        ts = FakeTS(POLICY)
+        self.add(ts, name="abhay", email="abhay@example.com", subnet="192.168.20.0/24")   # nova access as usual
+        t.cmd_nova_ssh(ts, "192.168.20.4", "on", True)       # the new server on abhay's network
+        ssh = {"src": ["group:abhay"], "dst": ["nova"], "ip": ["tcp:22"]}
+        self.assertIn(ssh, t.parse(ts.text)["grants"])
+        self.assertIn({"src": ["group:abhay"], "dst": ["nova", "192.168.1.2"], "ip": ["tcp:8000"]}, t.parse(ts.text)["grants"])
+        t.cmd_nova_ssh(ts, "192.168.20.4", "off", True)
+        self.assertNotIn(ssh, t.parse(ts.text)["grants"])
+        self.assertEqual(t.friends_in(ts.text)["abhay"]["subnets"], ["192.168.20.0/24"])   # nothing else changed
+        with self.assertRaises(t.Refuse):
+            t.cmd_nova_ssh(ts, "192.168.1.50", "on", True)    # my own network: not a friend's
+
     def test_policy_changed_meanwhile(self):
         ts = FakeTS(POLICY)
         real_policy = ts.policy
