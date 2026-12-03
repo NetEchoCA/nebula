@@ -1,0 +1,793 @@
+<title>Home Server Buyer's Guide</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,400..900&family=Courier+Prime:wght@400;700&display=swap">
+<style>
+/* Layout: a winter-edition computer-store catalog: red masthead, one "spread" per system (drawing + price burst | catalog lines with dotted leaders), buyer's-tip boxes, then the drive price list, battery backups and back pages. Deliberately one printed-paper look in both themes.
+   Everything on the page comes from the JSON block near the end (id="guide"). To make a new guide, replace only that block and the <title>. */
+:root {
+  --paper: #fbfaf5;
+  --paper-2: #efece2;
+  --ink: #1c1b19;
+  --ink-soft: #4d4a44;
+  --red: #c8302a;
+  --blue: #1f4e96;
+  --yellow: #f5c22e;
+  --green: #2f7d46;
+  --display: "Archivo", "Arial Narrow", "Helvetica Neue", Arial, sans-serif;
+  --body: "Archivo", "Helvetica Neue", Arial, sans-serif;
+  --type: "Courier Prime", "Courier New", ui-monospace, monospace;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { color-scheme: light; } }
+:root[data-theme="dark"] { color-scheme: light; }
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body { overflow-x: hidden; }
+body { margin: 0; background: var(--paper); color: var(--ink); font-family: var(--body); font-size: 15.5px; line-height: 1.5; }
+.wrap { max-width: 1060px; margin: 0 auto; padding-block: 28px 60px;
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+h1, h2, h3 { font-family: var(--display); margin: 0; text-wrap: balance; }
+p { margin: 0; max-width: 66ch; }
+a { color: var(--blue); text-decoration-thickness: 1.5px; text-underline-offset: 2px; }
+a:hover { color: var(--red); }
+a:focus-visible, button:focus-visible { outline: 3px solid var(--blue); outline-offset: 2px; }
+.num { font-variant-numeric: tabular-nums; }
+.sample { background: var(--ink); color: var(--yellow); font: 700 13px var(--type); letter-spacing: .08em; text-transform: uppercase; padding: 8px 12px; margin-bottom: 14px; }
+
+/* masthead */
+.mast { background: var(--red); color: var(--paper); border: 3px solid var(--ink); box-shadow: 6px 6px 0 var(--ink); padding: 18px 22px 16px; display: grid; gap: 6px; position: relative; overflow: hidden; }
+.mast::after { content: ""; position: absolute; right: -40px; top: -40px; width: 220px; height: 220px; background-image: radial-gradient(circle, rgba(0,0,0,.28) 1.6px, transparent 1.8px); background-size: 9px 9px; transform: rotate(12deg); pointer-events: none; }
+.mast .kicker { font-family: var(--type); font-weight: 700; letter-spacing: .14em; text-transform: uppercase; font-size: 13px; position: relative; }
+.mast h1 { font-weight: 900; font-stretch: 62%; font-size: clamp(40px, 9vw, 88px); line-height: .9; letter-spacing: .01em; text-transform: uppercase; position: relative; }
+.mast h1 span { color: var(--yellow); }
+.mast .sub { font-weight: 700; font-stretch: 75%; text-transform: uppercase; letter-spacing: .06em; font-size: clamp(15px, 2.2vw, 20px); position: relative; }
+.strip { display: flex; flex-wrap: wrap; gap: 4px 18px; margin-top: 14px; padding: 6px 0; border-top: 3px double var(--ink); border-bottom: 3px double var(--ink); font-family: var(--type); font-size: 13px; text-transform: uppercase; letter-spacing: .05em; }
+
+/* intro + index */
+.intro { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: 24px; margin-top: 24px; align-items: start; }
+.letter h2 { font-weight: 800; font-stretch: 75%; text-transform: uppercase; font-size: 22px; letter-spacing: .02em; }
+.letter p { margin-top: 8px; }
+.index { border: 2px solid var(--ink); background: var(--paper); }
+.index h3 { background: var(--ink); color: var(--paper); font-family: var(--type); font-size: 13px; letter-spacing: .12em; text-transform: uppercase; padding: 6px 10px; }
+.index a { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 10px; align-items: baseline; padding: 9px 10px; border-top: 1px dashed var(--ink); color: var(--ink); text-decoration: none; }
+.index h3 + a { border-top: 0; }
+.index a:hover { background: var(--paper-2); color: var(--ink); }
+.index .no { font-family: var(--type); font-weight: 700; color: var(--red); }
+.index .nm { font-weight: 700; font-stretch: 80%; text-transform: uppercase; }
+.index .pr { font-family: var(--type); font-weight: 700; }
+.index .xtra { font-family: var(--type); font-size: 13px; }
+
+/* choosers */
+.chooser { margin-top: 16px; border: 2px solid var(--ink); background: var(--yellow); padding: 12px 14px; display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center; box-shadow: 4px 4px 0 var(--ink); }
+.chooser:first-of-type { margin-top: 24px; }
+.chooser.ups-c { background: var(--paper-2); }
+.chooser .lab { font-weight: 900; font-stretch: 70%; text-transform: uppercase; font-size: 20px; }
+.rocker { display: inline-flex; flex-wrap: wrap; border: 2px solid var(--ink); background: var(--paper); max-width: 100%; }
+.rocker button { font: 700 14px var(--type); text-transform: uppercase; letter-spacing: .04em; color: var(--ink); background: none; border: 0; padding: 8px 12px; cursor: pointer; }
+.rocker button + button { border-left: 2px solid var(--ink); }
+.rocker button[aria-pressed="true"] { background: var(--ink); color: var(--yellow); }
+.chooser .hint { font-size: 14px; min-width: 0; flex: 1 1 240px; }
+
+/* spreads */
+.spread { margin-top: 40px; border-top: 6px solid var(--ink); padding-top: 14px; display: grid; gap: 16px; scroll-margin-top: 12px; }
+.spread-head { display: flex; flex-wrap: wrap; gap: 4px 16px; align-items: flex-end; justify-content: space-between; }
+.spread-head .no { font-family: var(--type); font-weight: 700; color: var(--red); letter-spacing: .08em; text-transform: uppercase; font-size: 14px; }
+.spread-head h2 { font-weight: 900; font-stretch: 62%; text-transform: uppercase; font-size: clamp(34px, 6vw, 56px); line-height: .95; }
+.spread-head .tagline { display: block; font-weight: 600; font-stretch: 85%; font-size: 18px; color: var(--ink-soft); }
+.flag { display: inline-block; background: var(--blue); color: var(--paper); font: 700 12px var(--type); letter-spacing: .1em; text-transform: uppercase; padding: 4px 8px; transform: rotate(-2deg); }
+.body { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr); gap: 22px; align-items: start; }
+.art { position: relative; border: 2px solid var(--ink); background-color: var(--paper-2); background-image: radial-gradient(circle, rgba(28,27,25,.13) 1.2px, transparent 1.4px); background-size: 7px 7px; aspect-ratio: 4 / 3; max-width: 100%; display: grid; place-items: center; overflow: hidden; }
+.art svg { width: 92%; height: auto; display: block; }
+.art .cap { position: absolute; left: 0; bottom: 0; background: var(--ink); color: var(--paper); font: 700 11px var(--type); letter-spacing: .08em; text-transform: uppercase; padding: 4px 8px; }
+.burst { position: absolute; top: 8px; right: 8px; width: 132px; height: 132px; background: var(--yellow); display: grid; place-items: center; text-align: center; transform: rotate(10deg);
+  clip-path: polygon(50.0% 0.0%, 56.4% 9.5%, 65.5% 2.4%, 68.6% 13.5%, 79.4% 9.5%, 79.0% 21.0%, 90.5% 20.6%, 86.5% 31.4%, 97.6% 34.5%, 90.5% 43.6%, 100.0% 50.0%, 90.5% 56.4%, 97.6% 65.5%, 86.5% 68.6%, 90.5% 79.4%, 79.0% 79.0%, 79.4% 90.5%, 68.6% 86.5%, 65.5% 97.6%, 56.4% 90.5%, 50.0% 100.0%, 43.6% 90.5%, 34.5% 97.6%, 31.4% 86.5%, 20.6% 90.5%, 21.0% 79.0%, 9.5% 79.4%, 13.5% 68.6%, 2.4% 65.5%, 9.5% 56.4%, 0.0% 50.0%, 9.5% 43.6%, 2.4% 34.5%, 13.5% 31.4%, 9.5% 20.6%, 21.0% 21.0%, 20.6% 9.5%, 31.4% 13.5%, 34.5% 2.4%, 43.6% 9.5%); }
+.burst span { display: block; font: 700 11px var(--type); text-transform: uppercase; letter-spacing: .06em; color: var(--ink); }
+.burst b { display: block; font-weight: 900; font-stretch: 62%; font-size: 24px; line-height: 1; color: var(--red); font-variant-numeric: tabular-nums; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.chips span { border: 1.5px solid var(--ink); font: 700 12px var(--type); text-transform: uppercase; padding: 2px 6px; background: var(--paper); }
+
+/* catalog lines */
+.lines { display: grid; border-top: 2px solid var(--ink); border-bottom: 2px solid var(--ink); }
+.line { padding: 10px 0; border-top: 1px dashed var(--ink-soft); display: grid; gap: 2px; min-width: 0; }
+.line:first-child { border-top: 0; }
+.line .row { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.line .name { font-weight: 700; font-stretch: 85%; font-size: 16.5px; min-width: 0; }
+.line .dots { flex: 1 1 auto; min-width: 16px; border-bottom: 2px dotted var(--ink); transform: translateY(-4px); }
+.line .price { font: 700 17px var(--type); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.line .det { font-size: 13.5px; color: var(--ink-soft); }
+.line .where { font: 13px var(--type); }
+.line.ship .name { font-weight: 600; }
+.line.total { padding: 12px 0 8px; border-top: 2px solid var(--ink); }
+.line.total .name { font-weight: 900; font-stretch: 70%; text-transform: uppercase; font-size: 20px; }
+.line.total .price { font-size: 22px; color: var(--red); }
+.line.later .name, .line.later .price { color: var(--ink-soft); }
+.tip { margin-top: 14px; border: 2px solid var(--ink); background: var(--paper); box-shadow: 4px 4px 0 var(--yellow); }
+.tip h3 { font: 700 13px var(--type); letter-spacing: .12em; text-transform: uppercase; background: var(--yellow); border-bottom: 2px solid var(--ink); padding: 6px 10px; }
+.tip ul { margin: 0; padding: 10px 12px 10px 30px; display: grid; gap: 6px; }
+.limits { margin-top: 12px; font-size: 14px; color: var(--ink-soft); }
+.limits h3 { font: 700 12px var(--type); letter-spacing: .12em; text-transform: uppercase; color: var(--ink); }
+.limits ul { margin: 0; padding: 6px 0 0 18px; display: grid; gap: 4px; }
+.aside { margin-top: 12px; font-size: 13.5px; border-left: 4px solid var(--blue); padding: 4px 0 4px 12px; }
+
+/* price-list sections (drives, battery backup) */
+.section { margin-top: 48px; border-top: 6px solid var(--ink); padding-top: 14px; display: grid; gap: 14px; scroll-margin-top: 12px; }
+.section .no { font-family: var(--type); font-weight: 700; color: var(--red); letter-spacing: .08em; text-transform: uppercase; font-size: 14px; }
+.section h2 { font-weight: 900; font-stretch: 62%; text-transform: uppercase; font-size: clamp(30px, 5vw, 48px); line-height: .95; }
+.section .lede { font-size: 15.5px; }
+.tablewrap { overflow-x: auto; border: 2px solid var(--ink); background: var(--paper); -webkit-overflow-scrolling: touch; }
+table.plist { border-collapse: collapse; width: 100%; min-width: 760px; font-size: 14px; }
+.plist th { background: var(--ink); color: var(--paper); font: 700 12px var(--type); letter-spacing: .08em; text-transform: uppercase; text-align: left; padding: 7px 10px; white-space: nowrap; }
+.plist td { padding: 8px 10px; border-top: 1px dashed var(--ink-soft); vertical-align: top; }
+.plist td.n { font: 700 14px var(--type); white-space: nowrap; text-align: right; font-variant-numeric: tabular-nums; }
+.plist th.n { text-align: right; }
+.plist tr.best td { background: #fff4cc; }
+.plist .tag { display: inline-block; margin-left: 6px; background: var(--blue); color: var(--paper); font: 700 10px var(--type); letter-spacing: .08em; text-transform: uppercase; padding: 1px 5px; vertical-align: 1px; }
+.plist .tag.g { background: var(--green); }
+.plist .sm { display: block; font-size: 12.5px; color: var(--ink-soft); }
+.notes { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); gap: 12px; }
+.note { border: 2px solid var(--ink); background: var(--paper); padding: 10px 12px; font-size: 14px; }
+.note h3 { font: 700 12px var(--type); letter-spacing: .12em; text-transform: uppercase; color: var(--red); margin-bottom: 4px; }
+.calc { border: 2px solid var(--ink); background: var(--yellow); box-shadow: 4px 4px 0 var(--ink); padding: 6px 14px 12px; display: grid; }
+.calc-row { display: grid; grid-template-columns: 180px minmax(0, 1fr); gap: 6px 14px; align-items: center; padding-top: 8px; }
+.calc-row .rocker { justify-self: start; }
+.ups-box { margin-top: 14px; border: 2px solid var(--ink); background: var(--paper); }
+.ups-box h3 { font: 700 13px var(--type); letter-spacing: .12em; text-transform: uppercase; background: var(--paper-2); border-bottom: 2px solid var(--ink); padding: 6px 10px; }
+.ups-box .grp { padding: 8px 10px 6px; display: grid; gap: 4px; }
+.ups-box .grp + .grp { border-top: 1px dashed var(--ink-soft); }
+.ups-box .gname { font-weight: 800; font-stretch: 80%; text-transform: uppercase; font-size: 14px; }
+.ups-box .gname span { font: 400 12.5px var(--body); text-transform: none; color: var(--ink-soft); margin-left: 6px; }
+.ups-box .opt { display: flex; gap: 8px; align-items: baseline; font-size: 14px; min-width: 0; }
+.ups-box .opt .dots { flex: 1 1 auto; min-width: 12px; border-bottom: 2px dotted var(--ink-soft); transform: translateY(-4px); }
+.ups-box .opt .price { font: 700 14px var(--type); white-space: nowrap; }
+.ups-box .where { font: 12.5px var(--type); color: var(--ink-soft); }
+.shop { border: 2px solid var(--ink); background: var(--paper); }
+.shop h3 { font: 700 13px var(--type); letter-spacing: .12em; text-transform: uppercase; background: var(--ink); color: var(--yellow); padding: 7px 12px; }
+.shop-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); }
+.shop-store { padding: 10px 12px; border-top: 1px dashed var(--ink-soft); min-width: 0; }
+.shop-hd { display: flex; justify-content: space-between; gap: 8px; font-weight: 800; font-stretch: 85%; text-transform: uppercase; }
+.shop-hd span { font: 700 14px var(--type); color: var(--red); }
+.shop ul { margin: 6px 0 0; padding: 0; list-style: none; display: grid; gap: 5px; }
+.shop li { display: flex; justify-content: space-between; gap: 10px; font-size: 14px; min-width: 0; }
+.shop li a { min-width: 0; overflow-wrap: anywhere; }
+.shop li span { font: 13px var(--type); white-space: nowrap; color: var(--ink-soft); }
+.shop-note { padding: 8px 12px 10px; font-size: 13px; color: var(--ink-soft); border-top: 1px dashed var(--ink-soft); max-width: none; }
+.calc-row .pick { justify-self: start; max-width: 100%; font: 700 14px var(--type); color: var(--ink); background: var(--paper); border: 2px solid var(--ink); border-radius: 0; padding: 8px 10px; }
+.calc-row .lab { font-weight: 900; font-stretch: 70%; text-transform: uppercase; font-size: 17px; }
+.calc-out { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); gap: 20px; align-items: start; }
+.calc-out .notes { grid-template-columns: minmax(0, 1fr); }
+.calc-out .note b { display: block; font: 700 24px var(--type); color: var(--red); font-variant-numeric: tabular-nums; }
+.calc-out .note.grand { background: var(--ink); color: var(--paper); }
+.calc-out .note.grand h3 { color: var(--yellow); }
+.calc-out .note.grand b { color: var(--yellow); font-size: 28px; }
+.line.sub .name { font-weight: 900; font-stretch: 75%; text-transform: uppercase; font-size: 15px; }
+.line.head { padding: 14px 0 2px; border-top: 2px solid var(--ink); }
+.line.head .name { font: 700 12px var(--type); letter-spacing: .12em; text-transform: uppercase; color: var(--red); }
+@media (max-width: 820px) { .calc-row, .calc-out { grid-template-columns: minmax(0, 1fr); } }
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr)); gap: 14px; }
+.card { border: 2px solid var(--ink); background: var(--paper); display: grid; align-content: start; position: relative; }
+.card.pick { box-shadow: 5px 5px 0 var(--yellow); }
+.card .badge { position: absolute; top: -10px; right: 10px; background: var(--blue); color: var(--paper); font: 700 11px var(--type); letter-spacing: .08em; text-transform: uppercase; padding: 3px 7px; transform: rotate(2deg); }
+.card .hd { padding: 12px 12px 4px; }
+.card .hd .k { font: 700 11px var(--type); letter-spacing: .12em; text-transform: uppercase; color: var(--red); }
+.card .hd h3 { font-weight: 900; font-stretch: 70%; text-transform: uppercase; font-size: 21px; line-height: 1.05; }
+.card .pr { display: flex; align-items: baseline; gap: 8px; padding: 2px 12px 8px; border-bottom: 2px solid var(--ink); }
+.card .pr b { font: 700 24px var(--type); color: var(--red); font-variant-numeric: tabular-nums; }
+.card .pr span { font: 12.5px var(--type); color: var(--ink-soft); }
+.card dl { margin: 0; padding: 8px 12px; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 3px 10px; font-size: 13.5px; }
+.card dt { font: 700 12px var(--type); text-transform: uppercase; letter-spacing: .04em; }
+.card dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+.card .rt { border-top: 1px dashed var(--ink-soft); }
+.card p { padding: 0 12px 10px; font-size: 13.5px; }
+.card .where { padding: 0 12px 12px; font: 13px var(--type); }
+
+/* back pages */
+.back { margin-top: 48px; border-top: 6px solid var(--ink); padding-top: 16px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; }
+.box { border: 2px solid var(--ink); background: var(--paper); display: grid; align-content: start; }
+.box h3 { font-weight: 900; font-stretch: 70%; text-transform: uppercase; font-size: 22px; padding: 4px 12px 0; }
+.box .k { font: 700 12px var(--type); letter-spacing: .12em; text-transform: uppercase; color: var(--red); padding: 10px 12px 0; }
+.box p { padding: 8px 12px 12px; font-size: 14.5px; }
+.box ul { margin: 0; padding: 8px 12px 12px 30px; font-size: 14.5px; display: grid; gap: 4px; }
+.box svg { display: block; width: 100%; height: auto; border-bottom: 2px solid var(--ink); background: var(--paper-2); }
+footer { margin-top: 36px; border-top: 3px double var(--ink); padding-top: 12px; font: 13px var(--type); color: var(--ink-soft); display: grid; gap: 6px; }
+
+@media (max-width: 820px) {
+  .intro, .body, .back { grid-template-columns: minmax(0, 1fr); }
+  .burst { width: 112px; height: 112px; }
+  .burst b { font-size: 20px; }
+}
+</style>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+  <defs>
+    <pattern id="ht" width="5" height="5" patternUnits="userSpaceOnUse"><circle cx="2.5" cy="2.5" r="1.15" fill="#1c1b19" fill-opacity=".45"/></pattern>
+    <pattern id="ht-l" width="5" height="5" patternUnits="userSpaceOnUse"><circle cx="2.5" cy="2.5" r=".9" fill="#1c1b19" fill-opacity=".22"/></pattern>
+    <pattern id="grill" width="4" height="4" patternUnits="userSpaceOnUse"><rect width="4" height="1.6" fill="#1c1b19" fill-opacity=".55"/></pattern>
+  </defs>
+</svg>
+
+<!-- Drawings, picked per system by "art": nas2, split, nas4, tower. "ups" draws the battery-backup section. -->
+<template id="art-nas2">
+  <svg viewBox="0 0 320 220" role="img" aria-label="Drawing of a small two-bay storage box">
+    <ellipse cx="165" cy="200" rx="120" ry="10" fill="url(#ht)"/>
+    <polygon points="70,60 120,32.5 250,32.5 200,60" fill="#5b5f66" stroke="#1c1b19" stroke-width="2.5" stroke-linejoin="round"/>
+    <polygon points="200,60 250,32.5 250,162.5 200,190" fill="#2b2d31" stroke="#1c1b19" stroke-width="2.5" stroke-linejoin="round"/>
+    <polygon points="200,60 250,32.5 250,162.5 200,190" fill="url(#ht)"/>
+    <rect x="70" y="60" width="130" height="130" fill="#3c3f45" stroke="#1c1b19" stroke-width="2.5"/>
+    <rect x="80" y="72" width="52" height="106" rx="3" fill="#2b2d31" stroke="#1c1b19" stroke-width="2"/>
+    <rect x="138" y="72" width="52" height="106" rx="3" fill="#2b2d31" stroke="#1c1b19" stroke-width="2"/>
+    <rect x="86" y="80" width="40" height="78" fill="url(#grill)"/>
+    <rect x="144" y="80" width="40" height="78" fill="url(#grill)"/>
+    <circle cx="106" cy="168" r="3" fill="#3cd070" stroke="#1c1b19"/>
+    <circle cx="164" cy="168" r="3" fill="#3cd070" stroke="#1c1b19"/>
+    <path d="M80 62 L190 62" stroke="#8b9099" stroke-width="2"/>
+  </svg>
+</template>
+<template id="art-split">
+  <svg viewBox="0 0 330 220" role="img" aria-label="Drawing of a flat mini PC beside a white two-bay storage box">
+    <ellipse cx="170" cy="198" rx="145" ry="10" fill="url(#ht)"/>
+    <polygon points="190,60 230,38 310,38 270,60" fill="#ffffff" stroke="#1c1b19" stroke-width="2.5" stroke-linejoin="round"/>
+    <polygon points="270,60 310,38 310,154 270,176" fill="#dcd8cd" stroke="#1c1b19" stroke-width="2.5" stroke-linejoin="round"/>
+    <polygon points="270,60 310,38 310,154 270,176" fill="url(#ht-l)"/>
+    <rect x="190" y="60" width="80" height="116" fill="#f4f2ec" stroke="#1c1b19" stroke-width="2.5"/>
+    <rect x="200" y="70" width="60" height="70" fill="url(#ht-l)" stroke="#1c1b19" stroke-width="1.5"/>
+    <circle cx="208" cy="160" r="3.5" fill="#3cd070" stroke="#1c1b19"/>
+    <circle cx="220" cy="160" r="3.5" fill="#3cd070" stroke="#1c1b19"/>
+    <circle cx="252" cy="160" r="6" fill="#ffffff" stroke="#1c1b19" stroke-width="2"/>
+    <polygon points="20,140 65,115.25 195,115.25 150,140" fill="#4a4d53" stroke="#1c1b19" stroke-width="2.5" stroke-linejoin="round"/>
+    <polygon points="40,135 75,118 160,118 130,135" fill="url(#grill)"/>
+    <polygon points="150,140 195,115.25 195,151.25 150,176" fill="#25272b" stroke="#1c1b19" stroke-width="2.5" stroke-linejoin="round"/>
+    <polygon points="150,140 195,115.25 195,151.25 150,176" fill="url(#ht)"/>
+    <rect x="20" y="140" width="130" height="36" fill="#34373c" stroke="#1c1b19" stroke-width="2.5"/>
+    <circle cx="36" cy="158" r="5" fill="#2b2d31" stroke="#9aa0a8" stroke-width="1.5"/>
+    <rect x="56" y="152" width="14" height="6" fill="#1c1b19" stroke="#9aa0a8"/>
+    <rect x="76" y="152" width="14" height="6" fill="#1c1b19" stroke="#9aa0a8"/>
+    <circle cx="136" cy="158" r="2.5" fill="#3cd070"/>
+  </svg>
+</template>
+<template id="art-nas4">
+  <svg viewBox="0 0 320 220" role="img" aria-label="Drawing of a black four-bay storage box">
+    <ellipse cx="165" cy="200" rx="140" ry="10" fill="url(#ht)"/>
+    <polygon points="40,60 90,32.5 290,32.5 240,60" fill="#5b5f66" stroke="#1c1b19" stroke-width="2.5" stroke-linejoin="round"/>
+    <polygon points="240,60 290,32.5 290,162.5 240,190" fill="#2b2d31" stroke="#1c1b19" stroke-width="2.5" stroke-linejoin="round"/>
+    <polygon points="240,60 290,32.5 290,162.5 240,190" fill="url(#ht)"/>
+    <rect x="40" y="60" width="200" height="130" fill="#3c3f45" stroke="#1c1b19" stroke-width="2.5"/>
+    <rect x="50" y="72" width="44" height="106" rx="3" fill="#2b2d31" stroke="#1c1b19" stroke-width="2"/>
+    <rect x="96" y="72" width="44" height="106" rx="3" fill="#2b2d31" stroke="#1c1b19" stroke-width="2"/>
+    <rect x="142" y="72" width="44" height="106" rx="3" fill="#2b2d31" stroke="#1c1b19" stroke-width="2"/>
+    <rect x="188" y="72" width="44" height="106" rx="3" fill="#2b2d31" stroke="#1c1b19" stroke-width="2"/>
+    <rect x="55" y="80" width="34" height="78" fill="url(#grill)"/>
+    <rect x="101" y="80" width="34" height="78" fill="url(#grill)"/>
+    <rect x="147" y="80" width="34" height="78" fill="url(#grill)"/>
+    <rect x="193" y="80" width="34" height="78" fill="url(#grill)"/>
+    <circle cx="72" cy="168" r="3" fill="#3cd070" stroke="#1c1b19"/>
+    <circle cx="118" cy="168" r="3" fill="#3cd070" stroke="#1c1b19"/>
+    <circle cx="164" cy="168" r="3" fill="#3cd070" stroke="#1c1b19"/>
+    <circle cx="210" cy="168" r="3" fill="#3cd070" stroke="#1c1b19"/>
+    <path d="M50 62 L232 62" stroke="#8b9099" stroke-width="2"/>
+  </svg>
+</template>
+<template id="art-tower">
+  <svg viewBox="0 0 300 220" role="img" aria-label="Drawing of a black tower case with a processor and a memory stick beside it">
+    <ellipse cx="170" cy="206" rx="120" ry="9" fill="url(#ht)"/>
+    <polygon points="110,45 180,6.5 270,6.5 200,45" fill="#5b5f66" stroke="#1c1b19" stroke-width="2.5" stroke-linejoin="round"/>
+    <polygon points="200,45 270,6.5 270,166.5 200,205" fill="#2b2d31" stroke="#1c1b19" stroke-width="2.5" stroke-linejoin="round"/>
+    <polygon points="200,45 270,6.5 270,166.5 200,205" fill="url(#ht)"/>
+    <rect x="110" y="45" width="90" height="160" fill="#3c3f45" stroke="#1c1b19" stroke-width="2.5"/>
+    <path d="M120 55 L190 55 L190 196 L120 196 Z" fill="none" stroke="#1c1b19" stroke-width="1.5"/>
+    <circle cx="155" cy="66" r="5" fill="#2b2d31" stroke="#9aa0a8" stroke-width="1.5"/>
+    <rect x="133" y="80" width="44" height="100" fill="url(#ht-l)"/>
+    <g transform="translate(8,120) rotate(-8)">
+      <rect width="92" height="22" fill="#1f4e96" stroke="#1c1b19" stroke-width="2"/>
+      <rect x="6" y="5" width="12" height="10" fill="#1c1b19"/><rect x="22" y="5" width="12" height="10" fill="#1c1b19"/>
+      <rect x="38" y="5" width="12" height="10" fill="#1c1b19"/><rect x="54" y="5" width="12" height="10" fill="#1c1b19"/>
+      <rect x="70" y="5" width="12" height="10" fill="#1c1b19"/>
+      <rect x="0" y="22" width="92" height="4" fill="url(#grill)"/>
+    </g>
+    <g transform="translate(26,158)">
+      <rect width="46" height="46" fill="#c9c4b8" stroke="#1c1b19" stroke-width="2"/>
+      <rect x="7" y="7" width="32" height="32" fill="#e8e4da" stroke="#1c1b19" stroke-width="1.5"/>
+      <rect x="7" y="7" width="32" height="32" fill="url(#ht-l)"/>
+      <path d="M2 2 L8 2 L2 8 Z" fill="#c8302a"/>
+    </g>
+  </svg>
+</template>
+<template id="art-drive">
+  <svg viewBox="0 0 300 140" role="img" aria-label="Drawing of a hard drive">
+    <rect x="70" y="14" width="160" height="112" rx="6" fill="#c9c4b8" stroke="#1c1b19" stroke-width="2.5"/>
+    <rect x="70" y="14" width="160" height="112" rx="6" fill="url(#ht-l)"/>
+    <circle cx="140" cy="70" r="44" fill="#e8e4da" stroke="#1c1b19" stroke-width="2"/>
+    <circle cx="140" cy="70" r="8" fill="#1c1b19"/>
+    <path d="M205 30 L160 82" stroke="#1c1b19" stroke-width="5" stroke-linecap="round"/>
+    <circle cx="205" cy="30" r="7" fill="#1c1b19"/>
+    <rect x="84" y="104" width="44" height="14" fill="#f5c22e" stroke="#1c1b19" stroke-width="1.5"/>
+  </svg>
+</template>
+
+<div class="wrap" id="page"></div>
+
+<!-- ======================= GUIDE DATA: the only part to replace for a new guide =======================
+  Money is Canadian dollars as plain numbers. "ship" is shipping plus any duties/brokerage to the buyer, 0 = free.
+  Text fields are plain text, never HTML. No mention of who wrote the guide, and no app names outside
+  "services" (which names the paid services and Plex/Jellyfin on purpose) – see SKILL.md.
+  In "services", "cad" is the Canadian-dollar price shown; "price" + "currency" is what the site charges. -->
+<script type="application/json" id="guide">
+{
+  "sample": true,
+  "recipient": "",
+  "edition": "Winter 2026 edition",
+  "checked": "December 1, 2026",
+  "fx": { "usd": 1.4275, "source": "Bank of Canada, Dec. 1, 2026" },
+  "tax": { "region": "Ontario", "name": "HST", "rate": 0.13, "servicesRate": 0.13, "note": "Sample: HST is charged on parts, shipping and the subscriptions. Prices marked duties prepaid already include it." },
+  "intro": [
+    "Every system in this guide runs the same home-server setup: your movies and shows on every TV and phone, new episodes and films fetched for you, a private backup of everyone's phone photos, nightly backups with a copy kept offsite, and an alert on your phone if anything needs attention.",
+    "What changes from page to page is how much you can store, how fast it runs and how much room it leaves to grow. Each part is priced at the cheapest store that ships to you, with shipping included. Pick your drives and a battery backup below and every total updates."
+  ],
+  "driveKinds": [
+    { "id": "new", "label": "New NAS drives", "hint": "New drives from Canadian stores, 3-year warranty.",
+      "sets": {
+        "2": { "model": "Seagate IronWolf 8 TB", "tb": 8, "each": 464.99, "shipEach": 0, "condition": "New, 3-year warranty", "store": "Amazon.ca", "url": "https://www.amazon.ca/dp/B084ZV4DXB", "note": "free shipping" },
+        "4": { "model": "Toshiba N300 12 TB", "tb": 12, "each": 649.99, "shipEach": 0, "condition": "New, 3-year warranty", "store": "Canada Computers", "url": "https://www.canadacomputers.com/en/desktop-internal-hard-drives/287950/toshiba-n300-nas-12tb-7200rpm-3-5-inch-hdd-hdwg51cxzsta.html", "note": "special order, free in-store pickup" }
+      } },
+    { "id": "recert", "label": "Recertified · more space", "hint": "Recertified enterprise drives with a 3-year warranty, shipped from the US with duties prepaid.",
+      "sets": {
+        "2": { "model": "WD Ultrastar HC550 18 TB (recertified)", "tb": 18, "each": 712.32, "shipEach": 0, "condition": "Recertified, 3-year warranty", "store": "ServerPartDeals", "url": "https://serverpartdeals.com/collections/manufacturer-recertified-drives", "note": "US$499 each, duties prepaid", "taxIncluded": true },
+        "4": { "model": "WD Ultrastar HC550 18 TB (recertified)", "tb": 18, "each": 712.32, "shipEach": 0, "condition": "Recertified, 3-year warranty", "store": "ServerPartDeals", "url": "https://serverpartdeals.com/collections/manufacturer-recertified-drives", "note": "US$499 each, duties prepaid", "taxIncluded": true }
+      } }
+  ],
+  "systems": [
+    { "id": "compact", "no": "NL-1", "label": "Lowest price", "title": "The Compact", "tagline": "Everything in one quiet two-drive box.",
+      "art": "nas2", "cap": "UGREEN DXP2800 · 2 bays", "drives": 2, "chips": ["~15 W idle", "Almost silent"],
+      "parts": [
+        { "name": "UGREEN NASync DXP2800", "det": "Intel N100, 8 GB memory, 2 drive bays, 2.5 Gb network", "price": 499.99, "ship": 0, "store": "Canada Computers", "url": "https://www.canadacomputers.com/en/personal-home-nas/274901/ugreen-dxp2800-2-bay-nas-diskless-dxp2800.html", "note": "in stock" },
+        { "name": "Patriot P300 256 GB SSD", "det": "Holds the operating system", "price": 69.99, "ship": 0, "store": "Amazon.ca", "url": "https://www.amazon.ca/dp/B082BWY2C2", "note": "in stock" }
+      ],
+      "later": [],
+      "tipTitle": "Buyer's tip",
+      "tips": ["The cheapest way in: one box, almost silent, lowest power bill."],
+      "limits": ["8 GB of memory in one slot: fine to start, slow for a very large photo library.", "Two drives, and no room to add more later."],
+      "aside": "" },
+    { "id": "split", "no": "NL-2", "label": "Same price, more muscle", "title": "The Split", "tagline": "A little PC for the apps, a separate box for the drives.",
+      "art": "split", "cap": "HP ProDesk mini + Synology DS223j", "drives": 2, "chips": ["~20 W idle"],
+      "parts": [
+        { "name": "HP ProDesk 400 G6 Mini (refurb.)", "det": "Intel i5-10500T (6 cores), 16 GB memory, 256 GB SSD", "price": 329.99, "ship": 0, "store": "Best Buy", "url": "https://www.bestbuy.ca/en-ca/product/20206653", "note": "marketplace seller" },
+        { "name": "Synology DS223j", "det": "Two-drive storage box that shares the drives over your network", "price": 249.99, "ship": 0, "store": "Canada Computers", "url": "https://www.canadacomputers.com/en/personal-home-nas/243269/synology-ds223j-diskstation-2-bay-nas-diskless-ds223j.html", "note": "in stores" }
+      ],
+      "later": [],
+      "tipTitle": "Buyer's tip · what the extra $10 buys",
+      "tips": ["A much faster processor and twice the memory.", "If the little PC ever dies, your files are untouched and a replacement is restored from backup."],
+      "limits": ["Two boxes and two plugs.", "Still only two drives."],
+      "aside": "" },
+    { "id": "fourbay", "no": "NL-3", "label": "Editor's pick", "title": "The Four-Bay", "tagline": "Room for a real library, and a drive can fail without losing a thing.",
+      "art": "nas4", "cap": "UGREEN DXP4800 Plus · 4 bays", "drives": 4, "recommended": true, "chips": ["~30 W idle"],
+      "parts": [
+        { "name": "UGREEN NASync DXP4800 Plus", "det": "Pentium Gold 8505 (5 cores), 8 GB memory, 4 drive bays, 10 Gb + 2.5 Gb network", "price": 859.99, "ship": 0, "store": "Canada Computers", "url": "https://www.canadacomputers.com/en/personal-home-nas/275572/ugreen-dxp4800-plus-4-bay-nas-diskless-dxp4800-plus.html", "note": "1 in store" }
+      ],
+      "later": [],
+      "tipTitle": "Buyer's tip · what the extra money buys",
+      "tips": ["Any one drive can fail and nothing is lost.", "Several times the space of the two-drive systems."],
+      "limits": ["Four bays is the ceiling: growing later means bigger drives."],
+      "aside": "" },
+    { "id": "built", "no": "NL-4", "label": "Top of the line", "title": "The Custom Build", "tagline": "A hand-built server with eight drive bays and power to spare.",
+      "art": "tower", "cap": "Fractal Define R5 · 8 bays", "drives": 4, "driveCounts": [4, 6, 8], "chips": ["~35 W idle"],
+      "parts": [
+        { "name": "Fractal Define R5 case", "det": "Quiet, 8 drive bays", "price": 189.99, "ship": 0, "store": "Canada Computers", "url": "https://www.canadacomputers.com/", "note": "in stock" },
+        { "name": "Intel Core i5-14400", "det": "10 cores, with built-in graphics for smooth video", "price": 249.99, "ship": 0, "store": "Amazon.ca", "url": "https://www.amazon.ca/dp/B0CQ1M1YXM", "note": "in stock" }
+      ],
+      "later": [ { "name": "6-port drive card", "det": "Only needed for drives 5 to 8", "neededAbove": 4, "price": 55.00, "store": "Amazon.ca", "url": "https://www.amazon.ca/dp/B0BNF2W9ZD" } ],
+      "tipTitle": "Buyer's tip",
+      "tips": ["Twice the bays: start with 4 drives and add 4 more later."],
+      "limits": ["A mid-tower, not a small box."],
+      "aside": "" }
+  ],
+  "driveList": {
+    "lede": "Every drive checked for this guide, cheapest per terabyte first, with shipping and duties included.",
+    "rows": [
+      { "model": "WD Ultrastar HC550 18 TB", "tb": 18, "condition": "Recertified", "warranty": "3 years", "each": 712.32, "ship": 0, "store": "ServerPartDeals", "url": "https://serverpartdeals.com/", "note": "US$499, duties prepaid", "used": true },
+      { "model": "Toshiba N300 12 TB", "tb": 12, "condition": "New", "warranty": "3 years", "each": 649.99, "ship": 0, "store": "Canada Computers", "url": "https://www.canadacomputers.com/", "note": "special order", "used": true },
+      { "model": "Seagate IronWolf 8 TB", "tb": 8, "condition": "New", "warranty": "3 years", "each": 464.99, "ship": 0, "store": "Amazon.ca", "url": "https://www.amazon.ca/dp/B084ZV4DXB", "note": "", "used": true }
+    ],
+    "shipping": [
+      { "store": "Amazon.ca", "text": "Free shipping on orders over $35." },
+      { "store": "ServerPartDeals (US)", "text": "Choose duties prepaid at checkout so there's no brokerage bill at the door." }
+    ]
+  },
+  "ups": {
+    "lede": "A battery backup keeps the server running through short power cuts and shuts it down safely before the battery runs out, so a blackout never damages the drives. Every option here plugs into the server by USB, which is what lets it trigger that safe shutdown.",
+    "default": "none",
+    "options": [
+      { "id": "budget", "name": "APC Back-UPS 600VA (BE600M1)", "badge": "", "capacity": "600 VA / 330 W", "outlets": "7 outlets", "price": 119.99, "ship": 0, "store": "Amazon.ca", "url": "https://www.amazon.ca/", "note": "sample", "runtime": { "compact": 40, "split": 35, "fourbay": 25, "built": 20 }, "text": "Rides out short cuts and shuts down cleanly." },
+      { "id": "value", "name": "CyberPower CP1500PFCLCD", "badge": "Best value", "capacity": "1500 VA / 1000 W", "outlets": "10 outlets", "price": 279.99, "ship": 0, "store": "Canada Computers", "url": "https://www.canadacomputers.com/", "note": "sample", "runtime": { "compact": 110, "split": 100, "fourbay": 80, "built": 65 }, "text": "Room for the modem and router too." }
+    ],
+    "fine": "Runtimes are the maker's figures at each system's typical load, with nothing else plugged in."
+  },
+  "services": {
+    "lede": "The hardware is a one-time cost. These are the subscriptions that keep new shows and films arriving, and the app you watch them in. Prices are what each service charges today; US prices are converted to Canadian dollars.",
+    "usenet": {
+      "name": "Newshosting", "url": "https://www.newshosting.com/",
+      "what": "Usenet is a paid, private download network. It's where new episodes and films come from, quickly and without sharing anything from your home connection. You need one Usenet provider.",
+      "plans": [
+        { "term": "Monthly", "months": 1, "price": 9.99, "currency": "USD", "cad": 14.26, "note": "sample" },
+        { "term": "Quarterly", "months": 3, "price": 26.97, "currency": "USD", "cad": 38.50, "note": "sample" },
+        { "term": "Annual", "months": 12, "price": 99.00, "currency": "USD", "cad": 141.32, "note": "sample", "pick": true }
+      ],
+      "notes": ["Sample note: introductory prices can renew higher; the renewal price goes here."]
+    },
+    "indexer": {
+      "name": "NZBGeek", "url": "https://nzbgeek.info/",
+      "what": "An indexer is the search catalogue for Usenet: it tells the server where each episode or film is. The provider above holds the files; the indexer finds them.",
+      "options": [
+        { "term": "Lifetime", "months": null, "price": 120.00, "currency": "USD", "cad": 171.30, "note": "sample, pay once", "pick": true },
+        { "term": "1 year", "months": 12, "price": 12.00, "currency": "USD", "cad": 17.13, "note": "sample" }
+      ],
+      "notes": ["Sample note: lifetime membership is sold only now and then; when it isn't, the yearly price applies."]
+    },
+    "media": {
+      "lede": "This is the app you open on the TV, phone or tablet to watch. Your server can use either one; the library and everything else stay the same.",
+      "compare": [
+        { "topic": "Cost", "plex": "Free to start; some features need a paid plan", "jellyfin": "Free, everything included" },
+        { "topic": "Watching away from home", "plex": "Needs a paid plan", "jellyfin": "Free" },
+        { "topic": "TV and phone apps", "plex": "On almost every device", "jellyfin": "On most devices; fewer on older smart TVs" },
+        { "topic": "Ease for family", "plex": "Very polished, easy to share", "jellyfin": "Simple, a little less polished" },
+        { "topic": "Smooth playback of big files", "plex": "Needs a paid plan to use the graphics chip", "jellyfin": "Free" }
+      ],
+      "plexPrices": [
+        { "name": "Plex Pass monthly", "months": 1, "price": 6.99, "currency": "USD", "cad": 9.98, "what": "sample" },
+        { "name": "Plex Pass yearly", "months": 12, "price": 69.99, "currency": "USD", "cad": 99.91, "what": "sample", "pick": true },
+        { "name": "Plex Pass lifetime", "months": null, "price": 249.99, "currency": "USD", "cad": 356.86, "what": "sample" }
+      ],
+      "verdict": "Sample verdict: which one suits this household, in a sentence or two."
+    }
+  },
+  "included": ["Your movies and shows on every TV, phone and tablet", "New episodes and films found and downloaded for you", "A private backup of everyone's phone photos", "A home page with everything in one place", "Safe access from anywhere, without opening your network to the internet", "Nightly backups, with a second copy kept offsite", "Alerts to your phone and a regular health check", "If the server ever dies, it's rebuilt from backup on new hardware, exactly as it was"],
+  "drivesBox": "New NAS drives and recertified enterprise drives both come with a warranty. Recertified drives are tested and resold by the maker or a large reseller and are usually the cheapest per terabyte. The switch at the top prices every system with them.",
+  "fineprint": "Prices change daily and are re-checked before ordering. The system totals include shipping and duties but not sales tax; Your total adds the sales tax.",
+  "sources": "Sample data. Replace before sending."
+}
+</script>
+
+<script>
+(function () {
+  var G = JSON.parse(document.getElementById("guide").textContent);
+  var page = document.getElementById("page");
+  var fmt = function (n) { return "$" + Number(n).toLocaleString("en-CA", { minimumFractionDigits: 2, maximumFractionDigits: 2 }); };
+  var fmt0 = function (n) { return "$" + Number(n).toLocaleString("en-CA", { maximumFractionDigits: 0 }); };
+  var esc = function (s) { return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]; }); };
+  var link = function (store, url) { return url ? '<a href="' + esc(url) + '" target="_blank" rel="noopener">' + esc(store) + "</a>" : esc(store); };
+  var shipText = function (s) { return s > 0 ? "+" + fmt(s) + " shipping" : "free shipping"; };
+  var mins = function (m) { return m >= 60 ? Math.floor(m / 60) + " h" + (m % 60 ? " " + (m % 60) + " min" : "") : m + " min"; };
+  var usable = function (n, tb) { return (n <= 2 ? tb : (n - 1) * tb); };
+  var art = function (k) { var t = document.getElementById("art-" + k); return t ? t.innerHTML : ""; };
+  var pickIdx = function (a) { var i = a.findIndex(function (p) { return p.pick; }); return String(i < 0 ? a.length - 1 : i); };
+  var SV = G.services;
+  var state = {
+    build: (G.systems.filter(function (s) { return s.recommended; })[0] || G.systems[0]).id,
+    drives: G.driveKinds[0].id,
+    ups: (G.ups && G.ups["default"]) || "none",
+    usenet: SV ? pickIdx(SV.usenet.plans) : "0",
+    indexer: SV ? pickIdx(SV.indexer.options) : "0",
+    plex: "none",
+    driveModel: "auto",     // "auto" or an index into driveList.rows
+    driveCount: null,       // null = the system's standard count
+    upgrades: {}            // { systemId: { groupIndex: optionIndex } }
+  };
+  try {
+    var s = JSON.parse(localStorage.getItem("buyers-guide-choice") || "null");
+    if (s) {
+      if (G.systems.some(function (x) { return x.id === s.build; })) state.build = s.build;
+      if (G.driveKinds.some(function (k) { return k.id === s.drives; })) state.drives = s.drives;
+      if (s.ups === "none" || (G.ups.options || []).some(function (o) { return o.id === s.ups; })) state.ups = s.ups;
+      if (SV && SV.usenet.plans[s.usenet]) state.usenet = s.usenet;
+      if (SV && SV.indexer.options[s.indexer]) state.indexer = s.indexer;
+      if (SV && (s.plex === "none" || SV.media.plexPrices[s.plex])) state.plex = s.plex;
+      if (s.driveModel === "auto" || G.driveList.rows[s.driveModel]) state.driveModel = s.driveModel;
+      if (typeof s.driveCount === "number") state.driveCount = s.driveCount;
+      if (s.upgrades && typeof s.upgrades === "object") state.upgrades = s.upgrades;
+    }
+  } catch (e) {}
+
+  var h = [];
+  if (G.sample) h.push('<div class="sample">Sample data: every price on this page must be re-checked before it goes to anyone</div>');
+  h.push('<header class="mast"><span class="kicker">Homelab Supply · ' + esc(G.edition) + '</span><h1>Home Server <span>Buyer\'s</span> Guide</h1><span class="sub">' + G.systems.length + " complete systems, " + (G.recipient ? "priced for " + esc(G.recipient) : "priced in Canada") + "</span></header>");
+  h.push('<div class="strip"><span>Prices checked ' + esc(G.checked) + "</span><span>Canadian dollars · shipping included · before tax</span><span>Cheapest store that ships to Canada</span></div>");
+  h.push('<div class="intro"><div class="letter"><h2>How this guide works</h2>' + G.intro.map(function (p) { return "<p>" + esc(p) + "</p>"; }).join("") + "</div>");
+  h.push('<nav class="index" aria-label="In this guide"><h3>In this guide</h3>' + G.systems.map(function (s) {
+    return '<a href="#' + esc(s.id) + '"><span class="no">' + esc(s.no) + '</span><span class="nm">' + esc(s.title) + (s.recommended ? " ★" : "") + '</span><span class="pr num" data-total="' + esc(s.id) + '"></span></a>';
+  }).join("") + '<a href="#drives"><span class="no">§</span><span class="nm">Drive prices</span><span class="xtra">per TB</span></a><a href="#ups"><span class="no">§</span><span class="nm">Battery backup</span><span class="xtra">from <span data-ups-from></span></span></a>' +
+    '<a href="#total"><span class="no">§</span><span class="nm">Your total</span><span class="xtra">with tax</span></a>' +
+    (G.services ? '<a href="#running"><span class="no">§</span><span class="nm">Subscriptions</span><span class="xtra">per year</span></a><a href="#media"><span class="no">§</span><span class="nm">Plex or Jellyfin?</span><span class="xtra">compared</span></a>' : "") + "</nav></div>");
+
+  h.push('<div class="chooser"><span class="lab">Choose your drives</span><div class="rocker" role="group" aria-label="Drive choice">' + G.driveKinds.map(function (k) {
+    return '<button type="button" data-drives="' + esc(k.id) + '" aria-pressed="false">' + esc(k.label) + "</button>";
+  }).join("") + '</div><span class="hint" id="drive-hint"></span></div>');
+  h.push('<div class="chooser ups-c"><span class="lab">Battery backup</span><div class="rocker" role="group" aria-label="Battery backup choice"><button type="button" data-ups="none" aria-pressed="false">None</button>' + G.ups.options.map(function (o) {
+    return '<button type="button" data-ups="' + esc(o.id) + '" aria-pressed="false">' + esc(o.name.split(" ")[0]) + " " + fmt0(o.price + (o.ship || 0)) + "</button>";
+  }).join("") + '</div><span class="hint" id="ups-hint"></span></div>');
+
+  // optional upgrades (memory, fast storage) listed on each system's page
+  function upgradesBox(s) {
+    if (!s.upgrades || !s.upgrades.length) return s.noUpgrades ? '<div class="ups-box"><h3>Upgrades</h3><div class="grp">' + esc(s.noUpgrades) + "</div></div>" : "";
+    return '<div class="ups-box"><h3>Optional upgrades · pick them in Your total</h3>' + s.upgrades.map(function (g) {
+      return '<div class="grp"><div class="gname">' + esc(g.group) + (g.now ? "<span>" + esc(g.now) + "</span>" : "") + "</div>" +
+        g.options.map(function (o) {
+          return '<div class="opt"><span>' + esc(o.label) + (o.result ? " → " + esc(o.result) : "") + '</span><span class="dots"></span><span class="price">+' + fmt(o.price - (o.replacesPrice || 0)) + "</span></div>" +
+            '<div class="where">' + esc(o.name) + " · " + link(o.store, o.url) + (o.note ? " · " + esc(o.note) : "") + "</div>";
+        }).join("") + "</div>";
+    }).join("") + "</div>";
+  }
+
+  G.systems.forEach(function (s) {
+    var lines = s.parts.map(function (p) {
+      return '<div class="line"><div class="row"><span class="name">' + esc(p.name) + '</span><span class="dots"></span><span class="price">' + fmt(p.price) + "</span></div>" +
+        (p.det ? '<span class="det">' + esc(p.det) + "</span>" : "") +
+        '<span class="where">' + link(p.store, p.url) + " · " + shipText(p.ship || 0) + (p.note ? " · " + esc(p.note) : "") + "</span></div>";
+    }).join("");
+    lines += '<div class="line"><div class="row"><span class="name" data-dname="' + esc(s.id) + '"></span><span class="dots"></span><span class="price" data-dprice="' + esc(s.id) + '"></span></div><span class="det" data-dsub="' + esc(s.id) + '"></span><span class="where" data-dwhere="' + esc(s.id) + '"></span></div>';
+    lines += '<div class="line" data-upsline="' + esc(s.id) + '" hidden><div class="row"><span class="name" data-uname="' + esc(s.id) + '"></span><span class="dots"></span><span class="price" data-uprice="' + esc(s.id) + '"></span></div><span class="det" data-usub="' + esc(s.id) + '"></span></div>';
+    lines += '<div class="line ship"><div class="row"><span class="name">Shipping &amp; duties</span><span class="dots"></span><span class="price" data-ship="' + esc(s.id) + '"></span></div></div>';
+    lines += '<div class="line total"><div class="row"><span class="name">Complete system</span><span class="dots"></span><span class="price" data-total="' + esc(s.id) + '"></span></div></div>';
+    (s.later || []).forEach(function (l) {
+      lines += '<div class="line later"><div class="row"><span class="name">Later: ' + esc(l.name) + '</span><span class="dots"></span><span class="price">' + fmt(l.price) + "</span></div>" + (l.det ? '<span class="det">' + esc(l.det) + "</span>" : "") + '<span class="where">' + link(l.store, l.url) + "</span></div>";
+    });
+    h.push('<section class="spread" id="' + esc(s.id) + '"><div class="spread-head"><div><span class="no">Cat. No. ' + esc(s.no) + " · " + esc(s.label) + "</span><h2>" + esc(s.title) + '</h2><span class="tagline">' + esc(s.tagline) + "</span></div>" + (s.recommended ? '<span class="flag">★ Recommended</span>' : "") + "</div>" +
+      '<div class="body"><div><div class="art">' + art(s.art) + '<div class="burst"><div><span>Complete</span><b data-total="' + esc(s.id) + '"></b><span>delivered</span></div></div><span class="cap">' + esc(s.cap) + "</span></div>" +
+      '<div class="chips"><span data-usable="' + esc(s.id) + '"></span>' + (s.chips || []).map(function (c) { return "<span>" + esc(c) + "</span>"; }).join("") + "</div></div>" +
+      '<div><div class="lines">' + lines + "</div>" +
+      (s.tips && s.tips.length ? '<div class="tip"><h3>' + esc(s.tipTitle || "Buyer's tip") + "</h3><ul>" + s.tips.map(function (t) { return "<li>" + esc(t) + "</li>"; }).join("") + "</ul></div>" : "") +
+      (s.limits && s.limits.length ? '<div class="limits"><h3>Keep in mind</h3><ul>' + s.limits.map(function (t) { return "<li>" + esc(t) + "</li>"; }).join("") + "</ul></div>" : "") +
+      upgradesBox(s) +
+      (s.aside ? '<p class="aside">' + esc(s.aside) + "</p>" : "") + "</div></div></section>");
+  });
+
+  // drive price list
+  var rows = G.driveList.rows.slice().map(function (r) { r.delivered = r.each + (r.ship || 0); r.perTb = r.delivered / r.tb; return r; });
+  rows.sort(function (a, b) { return a.perTb - b.perTb; });
+  var bestNew = rows.filter(function (r) { return /^new/i.test(r.condition); })[0];
+  h.push('<section class="section" id="drives"><span class="no">Price list · Storage</span><h2>What each drive really costs</h2><p class="lede">' + esc(G.driveList.lede) + "</p>" +
+    '<div class="tablewrap" tabindex="0" role="region" aria-label="Drive prices"><table class="plist"><thead><tr><th>Drive</th><th class="n">Size</th><th>Condition</th><th class="n">Price each</th><th class="n">Shipping &amp; duties</th><th class="n">Delivered</th><th class="n">Per TB</th><th>Where</th></tr></thead><tbody>' +
+    rows.map(function (r, i) {
+      return '<tr class="' + (i === 0 ? "best" : "") + '"><td><strong>' + esc(r.model) + "</strong>" + (i === 0 ? '<span class="tag g">Lowest per TB</span>' : "") + (r === bestNew && i !== 0 ? '<span class="tag">Best new</span>' : "") + (r.used ? '<span class="sm">used in this guide</span>' : "") + '</td><td class="n">' + r.tb + " TB</td><td>" + esc(r.condition) + '<span class="sm">' + esc(r.warranty) + " warranty</span></td>" +
+        '<td class="n">' + fmt(r.each) + '</td><td class="n">' + (r.ship > 0 ? fmt(r.ship) : "free") + '</td><td class="n">' + fmt(r.delivered) + '</td><td class="n">' + fmt(r.perTb) + "</td><td>" + link(r.store, r.url) + (r.note ? '<span class="sm">' + esc(r.note) + "</span>" : "") + "</td></tr>";
+    }).join("") + "</tbody></table></div>" +
+    '<div class="notes">' + (G.driveList.shipping || []).map(function (n) { return '<div class="note"><h3>' + esc(n.store) + "</h3>" + esc(n.text) + "</div>"; }).join("") + "</div></section>");
+
+  // battery backup
+  h.push('<section class="section" id="ups"><span class="no">Price list · Power</span><h2>Battery backup</h2><p class="lede">' + esc(G.ups.lede) + '</p><div class="cards">' +
+    G.ups.options.map(function (o) {
+      return '<div class="card' + (o.badge ? " pick" : "") + '">' + (o.badge ? '<span class="badge">' + esc(o.badge) + "</span>" : "") +
+        '<div class="hd"><span class="k">' + esc(o.capacity) + "</span><h3>" + esc(o.name) + '</h3></div><div class="pr"><b>' + fmt(o.price + (o.ship || 0)) + "</b><span>" + (o.ship > 0 ? "incl. " + fmt(o.ship) + " shipping" : "free shipping") + "</span></div>" +
+        "<dl>" + G.systems.map(function (s, i) { return '<dt class="' + (i === 0 ? "" : "") + '">' + esc(s.no) + " runs</dt><dd>" + (o.runtime && o.runtime[s.id] ? "≈ " + mins(o.runtime[s.id]) : "–") + "</dd>"; }).join("") + "</dl>" +
+        (o.text ? "<p>" + esc(o.text) + "</p>" : "") + '<span class="where">' + link(o.store, o.url) + (o.outlets ? " · " + esc(o.outlets) : "") + (o.note ? " · " + esc(o.note) : "") + "</span></div>";
+    }).join("") + "</div>" + (G.ups.fine ? '<p class="lede" style="font-size:13.5px;color:var(--ink-soft)">' + esc(G.ups.fine) + "</p>" : "") + "</section>");
+
+  // running costs: Usenet provider, indexer, Plex vs Jellyfin
+  var S = G.services;
+  if (S) {
+    var cad = function (o) { return o.cad != null ? o.cad : o.price; };
+    var orig = function (o) { return o.currency && o.currency !== "CAD" ? (o.currency === "USD" ? "US$" : o.currency === "EUR" ? "€" : o.currency + " ") + Number(o.price).toFixed(2) : ""; };
+    var sub = function (t) { return '<h3 style="font-weight:900;font-stretch:70%;text-transform:uppercase;font-size:26px;margin-top:10px">' + t + "</h3>"; };
+    var bullets = function (a) { return (a || []).length ? '<ul class="lede" style="margin:0;padding-left:20px;display:grid;gap:4px">' + a.map(function (n) { return "<li>" + esc(n) + "</li>"; }).join("") + "</ul>" : ""; };
+    var priceCard = function (k, title, o, picked, extra) {
+      return '<div class="card' + (picked ? " pick" : "") + '">' + (picked ? '<span class="badge">Best deal</span>' : "") + '<div class="hd"><span class="k">' + esc(k) + "</span><h3>" + esc(title) + '</h3></div><div class="pr"><b>' + fmt(cad(o)) + "</b><span>" + esc(orig(o)) + "</span></div>" + (extra ? '<p style="padding-top:8px">' + esc(extra) + "</p>" : "") + "</div>";
+    };
+    var big = function (n) { return '<b class="num" style="display:block;font:700 22px var(--type);color:var(--red)">' + fmt(n) + "</b>"; };
+    var u = S.usenet, ix = S.indexer, m = S.media;
+    var pname = function (p) { return p.provider || u.name; };
+    var pickOf = function (a) { return a.filter(function (p) { return p.pick; })[0] || a[a.length - 1]; };
+    var uPick = pickOf(u.plans), ixPick = pickOf(ix.options), pxPick = pickOf(m.plexPrices);
+    var yr = function (p) { return cad(p) * 12 / p.months; };
+    var ixLife = /lifetime/i.test(ixPick.term);
+    var y1 = yr(uPick) + cad(ixPick);
+    var later = yr(uPick) + (ixLife ? 0 : cad(ixPick));
+    h.push('<section class="section" id="running"><span class="no">Price list · Running costs</span><h2>Subscriptions</h2><p class="lede">' + esc(S.lede) + "</p>" +
+      '<div class="notes"><div class="note"><h3>Year one with Jellyfin</h3>' + big(y1) + esc(pname(uPick) + " " + uPick.term.toLowerCase() + " + " + ix.name + " " + ixPick.term.toLowerCase()) + "</div>" +
+      '<div class="note"><h3>Year one with Plex</h3>' + big(y1 + cad(pxPick)) + esc("the same, plus " + pxPick.name) + "</div>" +
+      '<div class="note"><h3>Each year after</h3>' + big(later) + esc((ixLife ? "the " + ix.name + " lifetime membership is already paid; " : "") + "plus Plex if its plan renews") + "</div></div>" +
+      sub(u.providers ? "Usenet: who to pay" : "Usenet: " + esc(u.name)) + '<p class="lede">' + esc(u.what) + "</p>" +
+      '<div class="tablewrap" tabindex="0" role="region" aria-label="Usenet plans"><table class="plist" style="min-width:0"><thead><tr><th>Provider</th><th>Plan</th><th class="n">Price</th><th class="n">Per month</th><th class="n">Per year</th><th>Notes</th></tr></thead><tbody>' +
+      u.plans.slice().sort(function (a, b) { return yr(a) - yr(b); }).map(function (p) {
+        return '<tr class="' + (p === uPick ? "best" : "") + '"><td><strong>' + link(pname(p), p.url || u.url) + "</strong>" + (p === uPick ? '<span class="tag g">Best deal</span>' : "") + (p.promo ? '<span class="tag">Sale</span>' : "") + "</td><td>" + esc(p.term) + '</td><td class="n">' + fmt(cad(p)) + '<span class="sm">' + esc(orig(p)) + '</span></td><td class="n">' + fmt(cad(p) / p.months) + '</td><td class="n">' + fmt(yr(p)) + "</td><td>" + esc(p.note || "") + "</td></tr>";
+      }).join("") + "</tbody></table></div>" + bullets(u.notes) +
+      sub("Indexer: " + esc(ix.name)) + '<p class="lede">' + esc(ix.what) + '</p><div class="cards">' +
+      ix.options.map(function (o) { return priceCard(ix.name, o.term, o, o === ixPick, o.note); }).join("") + "</div>" + bullets(ix.notes) + '<p class="lede">' + link(ix.name, ix.url) + "</p></section>");
+    h.push('<section class="section" id="media"><span class="no">Price list · Watching</span><h2>Plex or Jellyfin?</h2><p class="lede">' + esc(m.lede) + "</p>" +
+      '<div class="tablewrap" tabindex="0" role="region" aria-label="Plex and Jellyfin compared"><table class="plist" style="min-width:0"><thead><tr><th></th><th>Plex</th><th>Jellyfin</th></tr></thead><tbody>' +
+      m.compare.map(function (r) { return "<tr><td><strong>" + esc(r.topic) + "</strong></td><td>" + esc(r.plex) + "</td><td>" + esc(r.jellyfin) + "</td></tr>"; }).join("") + "</tbody></table></div>" +
+      sub("What Plex costs") + '<div class="cards">' + m.plexPrices.map(function (o) { return priceCard("Plex", o.name, o, o === pxPick, o.what); }).join("") +
+      '<div class="card"><div class="hd"><span class="k">Jellyfin</span><h3>Everything</h3></div><div class="pr"><b>$0.00</b><span>free, no paid plan</span></div></div></div>' +
+      (m.verdict ? '<div class="tip"><h3>Which one?</h3><ul><li>' + esc(m.verdict) + "</li></ul></div>" : "") + "</section>");
+  }
+
+  // your total: pick everything, see one-time cost, year one and each year after, with tax
+  var rocker = function (lab, attr, opts) {
+    return '<div class="calc-row"><span class="lab">' + esc(lab) + '</span><div class="rocker" role="group" aria-label="' + esc(lab) + '">' +
+      opts.map(function (o) { return '<button type="button" ' + attr + '="' + esc(o[0]) + '" aria-pressed="false">' + esc(o[1]) + "</button>"; }).join("") + "</div></div>";
+  };
+  var calc = '<section class="section" id="total"><span class="no">Order form</span><h2>Your total</h2><p class="lede">Choose a system, its drives, a battery backup and how you\'ll watch. Everything is added up' + (G.tax ? " with " + esc(G.tax.region) + " " + esc(G.tax.name) : "") + ", including the indexer and the Usenet plan you pick.</p>" +
+    '<div class="calc">' +
+    rocker("System", "data-build", G.systems.map(function (s) { return [s.id, s.no + " " + s.title.replace(/^The /, "")]; })) +
+    '<div class="calc-row"><label class="lab" for="calc-drive">Drives</label><select id="calc-drive" class="pick">' +
+      '<option value="auto">The guide\'s pick (new or recertified, as chosen at the top)</option>' +
+      G.driveList.rows.map(function (r, i) {
+        var per = (r.each + (r.ship || 0)) / r.tb;
+        return '<option value="' + i + '">' + esc(r.model + " · " + r.condition + " · " + fmt(r.each) + " each · " + fmt(per) + " per TB · " + r.store) + "</option>";
+      }).join("") + "</select></div>" +
+    '<div class="calc-row"><span class="lab">How many drives</span><div class="rocker" id="calc-count" role="group" aria-label="How many drives"></div></div>' +
+    '<div id="calc-upgrades" style="display:contents"></div>' +
+    rocker("Battery backup", "data-ups", [["none", "None"]].concat(G.ups.options.map(function (o) { return [o.id, o.name.split(" (")[0]]; })));
+  if (S) {
+    calc += '<div class="calc-row"><label class="lab" for="calc-usenet">Usenet</label><select id="calc-usenet" class="pick">' +
+      S.usenet.plans.map(function (p, i) { return [p, i]; }).sort(function (a, b) { return a[0].cad * 12 / a[0].months - b[0].cad * 12 / b[0].months; }).map(function (x) {
+        var p = x[0]; return '<option value="' + x[1] + '">' + esc((p.provider || S.usenet.name) + " · " + p.term + " · " + fmt(p.cad * 12 / p.months) + " a year" + (p.promo ? " (sale)" : "")) + "</option>";
+      }).join("") + "</select></div>" +
+      (S.indexer.options.length > 1 ? rocker("Indexer (" + S.indexer.name + ")", "data-indexer", S.indexer.options.map(function (p, i) { return [i, p.term]; })) : "") +
+      rocker("Watch with", "data-plex", [["none", "Jellyfin (free)"]].concat(S.media.plexPrices.map(function (p, i) { return [i, p.name]; })));
+  }
+  calc += '</div><div class="calc-out"><div class="lines" id="calc-lines"></div><div class="notes" id="calc-sum"></div></div><div class="shop" id="calc-shop"></div>' +
+    (G.tax && G.tax.note ? '<p class="lede" style="font-size:13.5px;color:var(--ink-soft)">' + esc(G.tax.note) + "</p>" : "") + "</section>";
+  h.push(calc);
+
+  h.push('<section class="back" aria-label="More information"><div class="box">' + art("drive") + '<span class="k">About the drives</span><h3>New or recertified?</h3><p>' + esc(G.drivesBox) + "</p></div>" +
+    '<div class="box"><span class="k">Included with every system</span><h3>What\'s set up for you</h3><ul>' + G.included.map(function (t) { return "<li>" + esc(t) + "</li>"; }).join("") + "</ul></div>" +
+    '<div class="box"><span class="k">Fine print</span><h3>About these prices</h3><p>' + esc(G.fineprint) + "</p></div></section>");
+  h.push("<footer><span>" + esc(G.sources) + "</span>" + (G.fx && G.fx.usd ? "<span>US prices converted at " + esc(G.fx.usd) + (G.fx.eur ? ", euro prices at " + esc(G.fx.eur) : "") + " (" + esc(G.fx.source) + ").</span>" : "") + "</footer>");
+  page.innerHTML = h.join("");
+
+  var upsFrom = Math.min.apply(null, G.ups.options.map(function (o) { return o.price + (o.ship || 0); }));
+  document.querySelectorAll("[data-ups-from]").forEach(function (el) { el.textContent = fmt0(upsFrom); });
+
+  function apply() {
+    var kind = G.driveKinds.filter(function (k) { return k.id === state.drives; })[0];
+    var ups = G.ups.options.filter(function (o) { return o.id === state.ups; })[0] || null;
+    document.getElementById("drive-hint").textContent = kind.hint;
+    document.getElementById("ups-hint").textContent = ups ? ups.name + ": about " + mins(ups.runtime && ups.runtime[G.systems[G.systems.length - 1].id] || 0) + " for the biggest system, added to every total." : "Not included in the totals. See the battery backup section for runtimes.";
+    G.systems.forEach(function (s) {
+      var d = kind.sets[String(s.drives)];
+      var dTotal = d.each * s.drives, dShip = (d.shipEach || 0) * s.drives;
+      var ship = s.parts.reduce(function (a, p) { return a + (p.ship || 0); }, 0) + dShip + (ups ? (ups.ship || 0) : 0);
+      var total = s.parts.reduce(function (a, p) { return a + p.price; }, 0) + dTotal + ship + (ups ? ups.price : 0);
+      var q = function (attr) { return document.querySelectorAll("[" + attr + '="' + s.id + '"]'); };
+      q("data-dname").forEach(function (el) { el.textContent = s.drives + "× " + d.model; });
+      q("data-dprice").forEach(function (el) { el.textContent = fmt(dTotal); });
+      q("data-dsub").forEach(function (el) { el.textContent = d.condition + " · " + fmt(d.each / d.tb) + " per TB"; });
+      q("data-dwhere").forEach(function (el) { el.innerHTML = link(d.store, d.url) + " · " + fmt(d.each) + " each" + (d.note ? " · " + esc(d.note) : ""); });
+      q("data-usable").forEach(function (el) { el.textContent = usable(s.drives, d.tb) + " TB usable"; });
+      q("data-upsline").forEach(function (el) { el.hidden = !ups; });
+      if (ups) {
+        q("data-uname").forEach(function (el) { el.textContent = "Battery backup: " + ups.name; });
+        q("data-uprice").forEach(function (el) { el.textContent = fmt(ups.price); });
+        q("data-usub").forEach(function (el) { el.textContent = (ups.runtime && ups.runtime[s.id] ? "Runs this system for about " + mins(ups.runtime[s.id]) + " · " : "") + ups.store; });
+      }
+      q("data-ship").forEach(function (el) { el.textContent = ship > 0 ? fmt(ship) : "Free"; });
+      q("data-total").forEach(function (el) { el.textContent = fmt(total); });
+    });
+    renderTotal(kind, ups);
+    ["build", "drives", "ups", "usenet", "indexer", "plex"].forEach(function (k) {
+      document.querySelectorAll("[data-" + k + "]").forEach(function (b) { b.setAttribute("aria-pressed", String(b.getAttribute("data-" + k) === String(state[k]))); });
+    });
+    try { localStorage.setItem("buyers-guide-choice", JSON.stringify(state)); } catch (e) {}
+  }
+
+  // the order form: one-time cost, year one, each year after – sales tax added where it applies
+  function renderTotal(kind, ups) {
+    var box = document.getElementById("calc-lines"); if (!box) return;
+    var T = G.tax || { rate: 0, servicesRate: 0, name: "Tax" };
+    var sRate = T.servicesRate != null ? T.servicesRate : T.rate;
+    var c = function (o) { return o.cad != null ? o.cad : o.price; };
+    var s = G.systems.filter(function (x) { return x.id === state.build; })[0];
+    var counts = s.driveCounts || [s.drives];
+    var n = counts.indexOf(Number(state.driveCount)) >= 0 ? Number(state.driveCount) : s.drives;
+    var cbox = document.getElementById("calc-count");
+    cbox.innerHTML = counts.map(function (k) { return '<button type="button" data-count="' + k + '" aria-pressed="' + (k === n) + '">' + k + " drives</button>"; }).join("");
+    var dm, dEach, dShipEach, dInc;
+    if (state.driveModel === "auto" || !G.driveList.rows[state.driveModel]) {
+      var set = kind.sets[String(n)] || kind.sets[String(s.drives)];
+      dm = { model: set.model, tb: set.tb, store: set.store, url: set.url }; dEach = set.each; dShipEach = set.shipEach || 0; dInc = !!set.taxIncluded;
+    } else {
+      var r = G.driveList.rows[state.driveModel];
+      dm = { model: r.model + (/new/i.test(r.condition) ? "" : " (" + r.condition.toLowerCase() + ")"), tb: r.tb, store: r.store, url: r.url }; dEach = r.each;
+      dShipEach = r.shipBy && r.shipBy[String(n)] != null ? r.shipBy[String(n)] : (r.ship || 0); dInc = !!r.taxIncluded;
+    }
+    document.getElementById("calc-drive").value = String(state.driveModel);
+    var us = document.getElementById("calc-usenet"); if (us) us.value = String(state.usenet);
+    var space = n <= 2 ? dm.tb : n <= 5 ? (n - 1) * dm.tb : (n - 2) * dm.tb;
+    var spaceNote = space + " TB usable · " + (n <= 2 ? "each drive is a copy of the other" : n <= 5 ? "one drive can fail without losing anything" : "two drives can fail without losing anything");
+    var items = s.parts.map(function (p) { return { name: p.name, price: p.price, ship: p.ship || 0, inc: !!p.taxIncluded, store: p.store, url: p.url, buy: p.name }; });
+    items.push({ name: n + "× " + dm.model, price: dEach * n, ship: dShipEach * n, inc: dInc, det: spaceNote, store: dm.store, url: dm.url, qty: n, each: dEach, buy: dm.model });
+    (s.later || []).forEach(function (l) { if (l.neededAbove != null && n > l.neededAbove) items.push({ name: l.name, price: l.price, ship: l.ship || 0, inc: !!l.taxIncluded, det: l.det, store: l.store, url: l.url, buy: l.name }); });
+    // upgrades: one choice per group; an option that replaces a listed part takes that part off the bill
+    var ug = state.upgrades[s.id] || {};
+    document.getElementById("calc-upgrades").innerHTML = (s.upgrades || []).map(function (g, gi) {
+      var cur = ug[gi] == null ? -1 : ug[gi];
+      return '<div class="calc-row"><span class="lab">' + esc(g.group) + '</span><div class="rocker" role="group" aria-label="' + esc(g.group) + '">' +
+        '<button type="button" data-ug="' + gi + ':-1" aria-pressed="' + (cur === -1) + '">' + esc(g.keepLabel || "As listed") + "</button>" +
+        g.options.map(function (o, oi) { return '<button type="button" data-ug="' + gi + ":" + oi + '" aria-pressed="' + (cur === oi) + '">' + esc(o.label) + "</button>"; }).join("") + "</div></div>";
+    }).join("");
+    (s.upgrades || []).forEach(function (g, gi) {
+      var oi = ug[gi]; if (oi == null || oi < 0 || !g.options[oi]) return;
+      var o = g.options[oi];
+      if (o.replaces) items = items.filter(function (i) { return i.name !== o.replaces; });
+      items.push({ name: g.group + ": " + o.name, store: o.store, url: o.url, buy: o.name, price: o.price, ship: o.ship || 0, inc: !!o.taxIncluded, det: (o.result ? o.result : "") + (o.replaces ? (o.result ? " · " : "") + "replaces the " + o.replaces : "") });
+    });
+    if (ups) items.push({ name: "Battery backup: " + ups.name, price: ups.price, ship: ups.ship || 0, inc: !!ups.taxIncluded, store: ups.store, url: ups.url, buy: ups.name });
+    var goods = 0, ship = 0, taxable = 0;
+    items.forEach(function (i) { goods += i.price; ship += i.ship; if (!i.inc) taxable += i.price + i.ship; });
+    var hwTax = taxable * (T.rate || 0), once = goods + ship + hwTax;
+    var buyLink = function (x) { return x.url ? '<a href="' + esc(x.url) + '" target="_blank" rel="noopener">' + esc(x.store || "Buy") + " ↗</a>" : (x.store ? esc(x.store) : ""); };
+    var row = function (name, price, det, cls, links) {
+      var sub = [det ? esc(det) : "", links || ""].filter(Boolean).join(" · ");
+      return '<div class="line' + (cls ? " " + cls : "") + '"><div class="row"><span class="name">' + esc(name) + '</span><span class="dots"></span><span class="price">' + price + "</span></div>" + (sub ? '<span class="det">' + sub + "</span>" : "") + "</div>";
+    };
+    var html = row(s.no + " · " + s.title, "", "", "head") +
+      items.map(function (i) { return row(i.name, fmt(i.price), [i.det, i.inc ? "tax already included" : ""].filter(Boolean).join(" · "), "", buyLink(i)); }).join("") +
+      row("Shipping & duties", ship > 0 ? fmt(ship) : "Free") +
+      row((T.name || "Sales tax") + " " + Math.round((T.rate || 0) * 1000) / 10 + "%", fmt(hwTax), taxable < goods + ship ? "not charged again on items that already include it" : "") +
+      row("System, delivered", fmt(once), "", "sub");
+    var y1 = 0, after = 0;
+    if (SV) {
+      var subs = [];
+      var up = SV.usenet.plans[state.usenet], ix = SV.indexer.options[state.indexer];
+      // a plan billed for under a year is paid several times in year one; a plan of a year or
+      // more is paid up front in year one and averaged per year after; months: null = paid once
+      var term = function (o, label) {
+        var m = o.months, v = c(o);
+        if (!m) return { name: label, y1: v, after: 0, det: "paid once", free: !!o.taxFree };
+        if (m < 12) return { name: label, y1: v * 12 / m, after: v * 12 / m, det: fmt(v) + " × " + (12 / m) + " for a year", free: !!o.taxFree };
+        return { name: label, y1: v, after: v * 12 / m, det: m > 12 ? "paid up front for " + (m / 12) + " years; " + fmt(v * 12 / m) + " a year on average" : "", free: !!o.taxFree };
+      };
+      subs.push(Object.assign(term(up, (up.provider || SV.usenet.name) + " (" + up.term.toLowerCase() + ")"), { store: up.provider || SV.usenet.name, url: up.url || SV.usenet.url, buy: (up.provider || SV.usenet.name) + " – " + up.term + (up.promo ? " (coupon in the notes)" : "") }));
+      subs.push(Object.assign(term(ix, SV.indexer.name + " (" + ix.term.toLowerCase() + ")"), { store: SV.indexer.name, url: SV.indexer.url, buy: SV.indexer.name + " – " + ix.term }));
+      if (state.plex !== "none") {
+        var px = SV.media.plexPrices[state.plex];
+        subs.push(Object.assign(term(px, px.name), { store: "Plex", url: SV.media.plexUrl || "https://www.plex.tv/plans/", buy: px.name }));
+      } else subs.push({ name: "Jellyfin", y1: 0, after: 0, det: "free", free: true, store: "Jellyfin", url: "https://jellyfin.org/", buy: "Jellyfin (free download)" });
+      var sTax1 = 0, sTax2 = 0, base1 = 0, base2 = 0;
+      subs.forEach(function (x) { base1 += x.y1; base2 += x.after; if (!x.free) { sTax1 += x.y1 * sRate; sTax2 += x.after * sRate; } });
+      y1 = base1 + sTax1; after = base2 + sTax2;
+      html += row("Subscriptions · year one", "", "", "head") +
+        subs.map(function (x) { return row(x.name, x.y1 ? fmt(x.y1) : "$0.00", x.det, "", buyLink(x)); }).join("") +
+        row((T.name || "Sales tax") + " " + Math.round(sRate * 1000) / 10 + "%", fmt(sTax1)) +
+        row("Subscriptions, year one", fmt(y1), "", "sub");
+    }
+    box.innerHTML = html;
+    // shopping list: every picked item with its link, grouped by store, so the same deals can be bought
+    var shop = {}, order = [];
+    items.concat(SV ? subs.filter(function (x) { return x.url && x.store !== "Jellyfin"; }).map(function (x) { return { buy: x.buy, store: x.store, url: x.url, price: x.y1, sub: true }; }) : []).forEach(function (x) {
+      var k = x.store || "Other"; if (!shop[k]) { shop[k] = []; order.push(k); } shop[k].push(x);
+    });
+    document.getElementById("calc-shop").innerHTML = '<h3>Shopping list · ' + items.length + ' parts' + (SV ? " and subscriptions" : "") + '</h3><div class="shop-grid">' +
+      order.map(function (k) {
+        var sum = shop[k].reduce(function (a, x) { return a + x.price; }, 0), shp = shop[k].reduce(function (a, x) { return a + (x.ship || 0); }, 0);
+        return '<div class="shop-store"><div class="shop-hd"><b>' + esc(k) + "</b><span>" + fmt(sum) + (shp > 0 ? " + " + fmt(shp) + " shipping" : "") + "</span></div><ul>" + shop[k].map(function (x) {
+          return '<li><a href="' + esc(x.url || "#") + '" target="_blank" rel="noopener">' + esc((x.qty > 1 ? x.qty + "× " : "") + (x.buy || x.name)) + "</a><span>" + (x.qty > 1 ? fmt(x.each) + " each" : fmt(x.price)) + (x.sub ? " (year one)" : "") + "</span></li>";
+        }).join("") + "</ul></div>";
+      }).join("") + '</div><p class="shop-note">Prices as checked on ' + esc(G.checked) + ', before tax. Each link opens the exact listing used here; check the price in the cart before buying.</p>';
+    document.getElementById("calc-sum").innerHTML =
+      '<div class="note"><h3>System, delivered with tax</h3><b>' + fmt(once) + "</b>paid once</div>" +
+      (SV ? '<div class="note"><h3>Subscriptions, year one</h3><b>' + fmt(y1) + '</b>with tax</div><div class="note"><h3>Each year after</h3><b>' + fmt(after) + "</b>with tax, at today's prices (multi-year plans averaged)</div>" : "") +
+      '<div class="note grand"><h3>Everything, first year</h3><b>' + fmt(once + y1) + "</b>" + esc(s.title + ", " + n + "× " + dm.model + " (" + space + " TB)" + (Object.keys(ug).some(function (k) { return ug[k] >= 0; }) ? ", upgrades" : "") + (ups ? ", battery backup" : "") + (SV ? ", " + (state.plex === "none" ? "Jellyfin" : "Plex") : "")) + "</div>";
+  }
+
+  ["build", "drives", "ups", "usenet", "indexer", "plex"].forEach(function (k) {
+    document.querySelectorAll("[data-" + k + "]").forEach(function (b) {
+      b.addEventListener("click", function () {
+        state[k] = b.getAttribute("data-" + k);
+        if (k === "drives") state.driveModel = "auto";      // the switch at the top picks the guide's drives again
+        if (k === "build") state.driveCount = null;        // a new system starts at its standard drive count
+        apply();
+      });
+    });
+  });
+  document.getElementById("calc-drive").addEventListener("change", function (e) { state.driveModel = e.target.value; apply(); });
+  document.getElementById("calc-upgrades").addEventListener("click", function (e) {
+    var b = e.target.closest("[data-ug]"); if (!b) return;
+    var gi = b.getAttribute("data-ug").split(":"), cur = state.upgrades[state.build] || (state.upgrades[state.build] = {});
+    cur[gi[0]] = Number(gi[1]); apply();
+  });
+  var usel = document.getElementById("calc-usenet"); if (usel) usel.addEventListener("change", function (e) { state.usenet = e.target.value; apply(); });
+  document.getElementById("calc-count").addEventListener("click", function (e) {
+    var b = e.target.closest("[data-count]"); if (!b) return; state.driveCount = Number(b.getAttribute("data-count")); apply();
+  });
+  apply();
+})();
+</script>
