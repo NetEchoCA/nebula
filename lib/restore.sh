@@ -32,13 +32,27 @@ wizard_restore() {
   restore_tools
   mkdir -p "$RESTORE_WORK"; chmod 700 "$RESTORE_WORK"
   R_REPO="" R_PASSWORD="" R_FROM="" R_WHEN="" R_KIND="" R_MNT=""
-  tprintf '    1) on the NAS – the local copy (first choice)\n'
-  tprintf '    2) on nova – the offsite copy, over Tailscale (if the NAS or its backup is broken)\n'
-  local pick=1 go=yes
+  local usb_n
+  usb_n="$(nebula_py usb-disks 2>/dev/null | awk -F'\t' '$6 == "keep"' | wc -l)"
+  if ((usb_n)); then
+    tprintf '    1) on a USB drive plugged in here (%s found) – the local copy (first choice)\n' "$usb_n"
+  else
+    tprintf '    1) on the NAS – the local copy (first choice)\n'
+  fi
+  tprintf '    2) on nova – the offsite copy, over Tailscale (if the local copy is broken)\n'
+  ((usb_n)) && tprintf '    3) on a NAS\n'
+  local pick=1 go=yes local_ok=0
   ask pick "Where's the backup?" 1
   if [[ $pick == 2 ]]; then
     restore_from_nova || die "Couldn't use nova's copy – nothing was changed on this server"
-  elif ! restore_from_nas; then
+    restore_apply; return 0
+  fi
+  if ((usb_n)) && [[ $pick != 3 ]]; then
+    restore_from_usb && local_ok=1
+  else
+    restore_from_nas && local_ok=1
+  fi
+  if ((!local_ok)); then
     restore_unmount
     ask_yn go "Use nova's offsite copy instead?"
     [[ $go == yes ]] || die "Restore cancelled – nothing was changed on this server"
@@ -50,6 +64,33 @@ wizard_restore() {
 restore_unmount() {
   if [[ -n ${R_MNT:-} ]] && mountpoint -q "$R_MNT"; then umount "$R_MNT" 2>/dev/null || true; fi
   return 0
+}
+
+# ---- a USB drive's copy -------------------------------------------------------------
+# Each USB drive with a filesystem is mounted read-only under /run/nebula-restore/usb in
+# turn until one holds nebula backups; the install's usb step mounts the drives for good
+# afterwards (the wizard's "keep its files" keeps them as they are).
+restore_from_usb() {
+  local r id dev size model serial state fstype uuid detail base="${BACKUP_PATH:-backups/nebula}" c
+  R_MNT=$RESTORE_WORK/usb
+  mkdir -p "$R_MNT"
+  while IFS= read -r r; do
+    IFS=$'\t' read -r id dev size model serial state fstype uuid detail <<<"$r"
+    [[ $state == keep ]] || continue
+    [[ $fstype == ntfs ]] && fstype=ntfs3
+    mount -t "$fstype" -o ro "/dev/disk/by-uuid/$uuid" "$R_MNT" 2>>"$NEBULA_LOG" || continue
+    for c in "$R_MNT/$base"/*/config; do
+      if [[ -f $c ]]; then
+        info "Backups found on the USB drive $model ($size)."
+        restore_pick_server "$R_MNT" "the USB drive $model" || return 1
+        R_KIND=usb      # the local copy: the restored config's BACKUP_SHARE is that drive's folder
+        return 0
+      fi
+    done
+    umount "$R_MNT" 2>/dev/null || true
+  done < <(nebula_py usb-disks 2>/dev/null)
+  warn "None of the USB drives has nebula backups in $base"
+  return 1
 }
 
 # ---- the NAS copy -------------------------------------------------------------------
@@ -93,13 +134,20 @@ restore_from_nas() {
   fi
   rm -f "$creds"
 
-  local base="${BACKUP_PATH:-backups/nebula}" r
+  restore_pick_server "$R_MNT" "//$NAS_HOST/$share" || return 1
+  R_KIND=nas
+}
+
+# Find the backed-up servers under DIR (a mounted share, or a USB drive),
+# pick one, check its password and the backup itself. Sets R_FROM, R_REPO, R_PASSWORD, R_WHEN.
+restore_pick_server() {
+  local dir=$1 label=$2 base="${BACKUP_PATH:-backups/nebula}" r i def pick
   local -a servers=()
   while true; do
     servers=()
-    for r in "$R_MNT/$base"/*/config; do [[ -f $r ]] && servers+=("$(basename "$(dirname "$r")")"); done
+    for r in "$dir/$base"/*/config; do [[ -f $r ]] && servers+=("$(basename "$(dirname "$r")")"); done
     ((${#servers[@]})) && break
-    warn "No nebula backups in //$NAS_HOST/$share/$base"
+    warn "No nebula backups in $label/$base"
     ask base "Folder inside the share that holds them (blank = use nova's copy)" ""
     [[ -n $base ]] || return 1
   done
@@ -111,13 +159,12 @@ restore_from_nas() {
   ask pick "Which server to restore?" "$def"
   [[ $pick =~ ^[0-9]+$ ]] && ((pick >= 1 && pick <= ${#servers[@]})) || pick=$def
   R_FROM="${servers[$((pick - 1))]}"
-  R_REPO="$R_MNT/$base/$R_FROM"
+  R_REPO="$dir/$base/$R_FROM"
   restore_password || return 1
   restore_check || return 1
   local use=yes
-  ask_yn use "Restore $R_FROM from this NAS backup of $R_WHEN? (no = use nova's copy)"
+  ask_yn use "Restore $R_FROM from this backup of $R_WHEN? (no = use nova's copy)"
   [[ $use == yes ]] || return 1
-  R_KIND=nas
 }
 
 restore_password() {
@@ -293,13 +340,15 @@ restore_apply() {
   # shellcheck disable=SC1090
   source "$NEBULA_CONF"
   local -a over=(BACKUP_PASSWORD="$R_PASSWORD")
-  if [[ $R_KIND == nas ]]; then
+  if [[ $R_KIND == nas && -n $cur_nas ]]; then
     over+=(NAS_HOST="$cur_nas")
     # an adopted server's NAS login file comes back with the machine profile
     is_yes "${ADOPTED:-no}" || over+=(SMB_USERNAME="$cur_user" SMB_PASSWORD="$cur_pass")
-  else
+  elif [[ $R_KIND == offsite ]]; then
     over+=(BACKUP_SECONDARY="$R_REPO")
   fi
+  # usb: nothing to change – the drives are found again by their UUIDs, and the backups stay
+  # on the drive the config names (R_REPO was only the wizard's read-only mount of it)
   local M_STATIC=no M_ADDRESS="" M_GATEWAY="" M_DNS="" M_TS=no M_TS_HOSTNAME="" M_TS_ROUTES="" M_TS_EXIT=no M_TS_SSH=no
   if [[ -f $RESTORE_MACHINE/profile.json ]]; then
     eval "$(python3 "$NEBULA_SRC/lib/machine.py" env "$RESTORE_MACHINE")"

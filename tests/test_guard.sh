@@ -112,4 +112,61 @@ has "hidden data reported"           "$FAKE/out" "data is hidden in the local fo
 hasnt "not locked over"              "$FAKE/docker.log" "chattr \+i"
 has "alert explains what to do"      "$FAKE/sent" "Data hidden under"
 
+echo "-- USB drives: one drops off, apps stopped, it comes back, remounted, apps back"
+usb_setup() {
+  setup
+  mkdir -p "$FAKE/usb" "$FAKE/disks/usb-1111aaaa" "$FAKE/disks/usb-2222bbbb" "$FAKE/byuuid"
+  cat >"$FAKE/nebula.conf" <<EOF2
+USB=yes
+USB_DISKS="ext4:1111aaaa-0000-4000-8000-000000000001 ntfs:2222BBBB33334444"
+USB_ROOT=$FAKE/usb
+USB_DISK_ROOT=$FAKE/disks
+USB_BYUUID=$FAKE/byuuid
+NOTIFY_URL=https://ntfy.example/test
+EOF2
+  touch "$FAKE/byuuid/1111aaaa-0000-4000-8000-000000000001"
+  printf '%s\n' "$FAKE/usb" "$FAKE/disks/usb-1111aaaa" "$FAKE/disks/usb-2222bbbb" >>"$FAKE/mounted"
+}
+usb_container() {   # usb_container NAME STATUS PID [ERROR]
+  printf '%s|%s||%s|||%s>/data;\n' "$2" "$3" "${4:-}" "$FAKE/usb/data" >"$FAKE/c/$1"
+  if [[ $3 != 0 ]]; then mkdir -p "$FAKE/proc/$3"; cp "$FAKE/mountinfo.good" "$FAKE/proc/$3/mountinfo"; fi
+}
+usb_setup; usb_container sonarr running 101     # the NTFS drive's UUID is gone: it dropped off
+guard; rc1=$?
+has "apps stopped while a drive is gone" "$FAKE/docker.log" "docker stop -t 30 sonarr"
+hasnt "the dead drive is unmounted" "$FAKE/mounted" "usb-2222bbbb\$"
+has "the healthy drive is left"     "$FAKE/mounted" "usb-1111aaaa\$"
+has "the pool stays mounted"        "$FAKE/mounted" "$FAKE/usb\$"
+has "USB offline alert"             "$FAKE/sent" "USB drive offline"
+has "waits for the drive"           "$FAKE/out" "Waiting for the USB drives"
+check "exit code says it's down"    "$rc1" "1"
+touch "$FAKE/byuuid/2222BBBB33334444" "$FAKE/mount-ok"
+guard
+has "drive mounted again"           "$FAKE/docker.log" "mount $FAKE/disks/usb-2222bbbb"
+has "USB app started again"         "$FAKE/docker.log" "docker start sonarr"
+has "USB all-clear"                 "$FAKE/sent" "USB drive back online"
+
+echo "-- USB drives: after a boot with a drive late, the pool is mounted once they're all there"
+usb_setup; touch "$FAKE/byuuid/2222BBBB33334444" "$FAKE/mount-ok"
+grep -vxF "$FAKE/usb" "$FAKE/mounted" >"$FAKE/m2"; mv "$FAKE/m2" "$FAKE/mounted"
+usb_container sonarr exited 0 "error mounting /data: no such file"
+guard
+has "pool mounted"                  "$FAKE/docker.log" "mount $FAKE/usb\$"
+has "and the app started"           "$FAKE/docker.log" "docker start sonarr"
+
+echo "-- USB drives: an NTFS drive unplugged while in use is marked dirty – ntfsfix, then mounted"
+usb_setup; usb_container sonarr running 101
+grep -v "usb-2222bbbb" "$FAKE/mounted" >"$FAKE/m2"; mv "$FAKE/m2" "$FAKE/mounted"
+touch "$FAKE/byuuid/2222BBBB33334444"            # back, but it won't mount (no mount-ok) until ntfsfix ran
+GW=1 guard
+has "dirty flag cleared"            "$FAKE/docker.log" "ntfsfix -d $FAKE/byuuid/2222BBBB33334444"
+has "then mounted"                  "$FAKE/mounted" "usb-2222bbbb\$"
+has "app started again"             "$FAKE/docker.log" "docker start sonarr"
+
+echo "-- USB drives: all fine, nothing touched"
+usb_setup; touch "$FAKE/byuuid/2222BBBB33334444"; usb_container sonarr running 101
+guard
+hasnt "healthy drives: apps keep running" "$FAKE/docker.log" "docker stop"
+check "healthy drives: nothing unmounted" "$(wc -l <"$FAKE/mounted")" "3"
+
 exit $fail

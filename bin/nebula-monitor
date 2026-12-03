@@ -52,6 +52,24 @@ for path in / "${DOCKER_ROOT:-/srv/docker}" /var/lib/docker; do
   fi
 done
 
+# ---- USB drives: each one filling up (a drive dropping off is the guard's job) --------
+# mergerfs puts new files on the emptiest drive, but a full drive still stops downloads
+# being moved next to their files there.
+if [[ ${USB:-no} =~ ^(1|y|yes|true|on)$ ]]; then
+  for entry in ${USB_DISKS:-}; do
+    u=${entry#*:}
+    mp="${USB_DISK_ROOT:-/mnt/disks}/usb-$(s=${u//[^A-Za-z0-9]/}; s=${s,,}; echo "${s:0:8}")"
+    mountpoint -q "$mp" 2>/dev/null || continue
+    read -r pct avail < <(df --output=pcent,avail -h "$mp" | tail -1 | tr -d '%')
+    key="usbdisk-$(systemd-escape -p "$mp")"
+    if ((pct >= ${USB_WARN_PERCENT:-95})); then
+      problem "$key" "USB drive $mp is ${pct}% full" "Only $avail left on it. Free some space or add another drive: sudo nebula deploy --only usb"
+    elif ((pct < ${USB_WARN_PERCENT:-95} - 3)); then
+      fine "$key" "USB drive $mp back to ${pct}% ($avail free)"
+    fi
+  done
+fi
+
 # ---- containers: crash loops and failed health checks ------------------------
 if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
   counts="$STATE/.restart-counts"; touch "$counts"

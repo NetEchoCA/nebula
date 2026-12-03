@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Step: backup – nightly restic backups to the NAS (+ optional second copy over SSH/Tailscale).
+# Step: backup – nightly restic backups to the NAS or a USB drive (+ optional second copy over SSH/Tailscale).
 # The work is done by bin/nebula-backup; this installs restic, the timer and the SSH key,
 # and (BACKUP_OFFSITE=nova) sets up this server's offsite space and login on nova.
 
@@ -9,7 +9,7 @@ step_backup() {
     return 0
   fi
   step "Backups"
-  [[ -n ${NAS_SHARES:-} ]] || { warn "BACKUP=yes but no NAS shares – backups need a NAS"; return 0; }
+  [[ -n ${NAS_SHARES:-} ]] || usb_on || { warn "BACKUP=yes but no NAS share or USB drive to keep them on"; return 0; }
   [[ -n ${BACKUP_PASSWORD:-} ]] || { warn "BACKUP=yes but BACKUP_PASSWORD is empty – set it, then: nebula deploy --only backup"; return 0; }
   apt_install restic openssh-client
   ln -sf "$NEBULA_SRC/bin/nebula-backup" /usr/local/sbin/nebula-backup
@@ -31,7 +31,9 @@ WantedBy=timers.target
 UNIT
   systemctl daemon-reload
   systemctl enable --now nebula-backup.timer >/dev/null 2>&1
-  ok "Nightly backup at $at to the NAS (keep ${BACKUP_KEEP_DAILY:-7} daily, ${BACKUP_KEEP_WEEKLY:-4} weekly, ${BACKUP_KEEP_MONTHLY:-3} monthly; cap ${BACKUP_MAX_SIZE:-20G})"
+  local where="the NAS"
+  [[ ${BACKUP_SHARE:-} == "${USB_DISK_ROOT:-/mnt/disks}/"* ]] && where="the USB drive $BACKUP_SHARE"
+  ok "Nightly backup at $at to $where (keep ${BACKUP_KEEP_DAILY:-7} daily, ${BACKUP_KEEP_WEEKLY:-4} weekly, ${BACKUP_KEEP_MONTHLY:-3} monthly; cap ${BACKUP_MAX_SIZE:-20G})"
 
   if [[ ${BACKUP_OFFSITE:-} == nova && -z ${BACKUP_SECONDARY:-} ]]; then backup_enroll_nova || true; fi
   if [[ ${BACKUP_SECONDARY:-} == sftp:* ]]; then

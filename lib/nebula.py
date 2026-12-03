@@ -214,6 +214,106 @@ def mountpoints() -> list[str]:
     return out
 
 
+def usb_on() -> bool:
+    return env("USB", "no").lower() in ("1", "y", "yes", "true", "on") and bool(env("USB_DISKS").split())
+
+
+def usb_disk_mp(uuid: str) -> str:
+    short = re.sub(r"[^A-Za-z0-9]", "", uuid).lower()[:8]
+    return f"{env('USB_DISK_ROOT', '/mnt/disks').rstrip('/')}/usb-{short}"
+
+
+def usb_config() -> list[tuple[str, str, str]]:
+    """(fstype, UUID, mountpoint) for each drive in USB_DISKS ("fstype:UUID")."""
+    if not usb_on():
+        return []
+    return [(e.split(":", 1)[0], e.split(":", 1)[1], usb_disk_mp(e.split(":", 1)[1]))
+            for e in env("USB_DISKS").split() if ":" in e]
+
+
+def _tb(n: int) -> str:
+    return f"{n / 1e12:.1f} TB" if n >= 1e12 else f"{n / 1e9:.0f} GB"
+
+
+KEEPABLE_FS = ("ext4", "xfs", "btrfs", "ntfs", "exfat")
+
+
+def usb_disks() -> list[dict]:
+    """Drives attached over USB (the system disk excluded), each with its /dev/disk/by-id
+    name and what's on it:
+      empty    nothing: no partitions, no filesystem
+      keep     a filesystem nebula can mount as it is (fstype + uuid: the biggest one)
+      data     something else (other filesystems, LVM, RAID, encrypted, a ZFS member):
+               only usable by formatting it
+      mounted  mounted somewhere outside nebula's folders (in use: left alone)"""
+    src = env("NEBULA_LSBLK_JSON")
+    if src:
+        raw = Path(src).read_text()
+    else:
+        _, raw = _run("lsblk", "-J", "-b", "-o", "NAME,PATH,TYPE,TRAN,SIZE,MODEL,SERIAL,FSTYPE,LABEL,UUID,MOUNTPOINT")
+    try:
+        devs = json.loads(raw or "{}").get("blockdevices") or []
+    except ValueError:
+        return []
+    byid_dir = Path(env("NEBULA_BYID_DIR", "/dev/disk/by-id"))
+    ids: dict[str, list[str]] = {}
+    if byid_dir.is_dir():
+        for link in byid_dir.iterdir():
+            if "-part" in link.name:
+                continue
+            try:
+                target = os.path.realpath(link) if not src else "/dev/" + os.readlink(link).split("/")[-1]
+            except OSError:
+                continue
+            ids.setdefault(target, []).append(link.name)
+    rank = lambda n: next((i for i, p in enumerate(("ata-", "usb-", "scsi-", "wwn-")) if n.startswith(p)), 9)
+    ours = [env("USB_DISK_ROOT", "/mnt/disks").rstrip("/") + "/", env("USB_ROOT", "/mnt/usb")]
+
+    def walk(d):
+        yield d
+        for c in d.get("children") or []:
+            yield from walk(c)
+
+    out = []
+    for d in devs:
+        if d.get("type") != "disk" or (d.get("tran") or "").lower() != "usb":
+            continue
+        parts = list(walk(d))
+        mps = [p.get("mountpoint") for p in parts if p.get("mountpoint")]
+        if any(m in ("/", "/boot", "/boot/efi") or m.startswith("[SWAP]") for m in mps):
+            continue                                   # the system itself runs from it
+        path = d.get("path") or f"/dev/{d.get('name')}"
+        names = sorted(ids.get(path, []), key=lambda n: (rank(n), n))
+        fss = [p for p in parts if p.get("fstype")]
+        desc = ", ".join(f"{p['fstype']}{' ' + repr(p['label']) if p.get('label') else ''}" for p in fss)
+        keep = sorted((p for p in fss if p["fstype"] in KEEPABLE_FS and p.get("uuid")),
+                      key=lambda p: int(p.get("size") or 0), reverse=True)
+        fstype = uuid = ""
+        foreign = [m for m in mps if not any(m == o.rstrip("/") or m.startswith(o) for o in ours)]
+        if foreign:
+            state, detail = "mounted", f"mounted at {', '.join(foreign)}"
+        elif keep:
+            state, fstype, uuid = "keep", keep[0]["fstype"], keep[0]["uuid"]
+            detail = desc
+        elif fss:
+            state, detail = "data", desc
+        elif d.get("children"):
+            state, detail = "data", f"{len(d['children'])} partition(s), no filesystem"
+        else:
+            state, detail = "empty", ""
+        out.append({"id": names[0] if names else "", "dev": path, "size": int(d.get("size") or 0),
+                    "model": (d.get("model") or "").strip() or "USB drive", "serial": (d.get("serial") or "").strip(),
+                    "state": state, "fstype": fstype, "uuid": uuid, "detail": detail})
+    return out
+
+
+def cmd_usb_disks() -> None:
+    """One tab-separated line per USB drive: id dev size model serial state fstype uuid detail."""
+    for x in usb_disks():
+        print("\t".join([x["id"] or "-", x["dev"], _tb(x["size"]), x["model"].replace("\t", " "), x["serial"] or "-",
+                         x["state"], x["fstype"] or "-", x["uuid"] or "-", x["detail"] or "-"]))
+
+
 # --------------------------------------------------------------------------- secrets
 class Secrets:
     """KEY='value' file shared with bash (it is `source`d by the shell scripts)."""
@@ -2854,9 +2954,18 @@ def _arr_advice(h: dict) -> bool:
     return str(h.get("message", "")).startswith("Allowed Hosts is not configured")
 
 
+def _wait_answering(url: str, timeout: int = 90) -> None:
+    """An app that was just (re)started – e.g. at the end of a restore – takes a minute before
+    its web server answers at all; wait for that quietly instead of calling it down."""
+    deadline = time.time() + timeout
+    while time.time() < deadline and http("GET", url, timeout=5)[0] == 0:
+        time.sleep(3)
+
+
 def doctor_app_api(d: Doctor, app: str) -> None:
     c = CATALOG[app]
     t = c["title"]
+    _wait_answering(local_url(app))
     if app in ARR_APPS:
         a = Arr(app)
         # its health list is only refreshed now and then: re-check first, so a fixed
@@ -2933,7 +3042,7 @@ def doctor_nas(d: Doctor) -> None:
     d.section = "NAS"
     mps = mountpoints()
     if not mps:
-        return d.ok("No NAS shares configured")
+        return None if usb_on() else d.ok("No NAS shares configured")
     for mp in mps:
         rc, _ = _run("timeout", "10", "stat", "-f", mp)
         if not os.path.ismount(mp) or rc != 0:
@@ -2945,28 +3054,77 @@ def doctor_nas(d: Doctor) -> None:
             d.ok(f"{mp}: online, {free:.1f} TB free")
         except OSError:
             d.ok(f"{mp}: online")
-        # containers using it must see the share, not the folder underneath
-        rc, ids = _run("docker", "ps", "-q")
-        for cid in ids.split():
-            i = _inspect(cid)
-            pid = (i.get("State") or {}).get("Pid")
-            for m in i.get("Mounts") or []:
-                src = m.get("Source", "")
-                if m.get("Type") == "bind" and (src == mp or src.startswith(mp + "/")) and pid:
-                    try:
-                        lines = Path(f"/proc/{pid}/mountinfo").read_text().splitlines()
-                    except OSError:
-                        continue
-                    dest, best, fs = m.get("Destination", ""), -1, ""
-                    for ln in lines:
-                        parts = ln.split()
-                        mpnt = parts[4]
-                        if dest == mpnt or dest.startswith(mpnt.rstrip("/") + "/"):
-                            if len(mpnt) > best:
-                                best, fs = len(mpnt), parts[parts.index("-") + 1]
-                    if fs and fs not in ("cifs", "smb3", "nfs", "nfs4"):
-                        d.bad(f"{i.get('Name', cid).lstrip('/')}: sees the local folder at {dest}, not the share – sudo nebula mounts")
-                    break
+        _containers_see(d, mp, ("cifs", "smb3", "nfs", "nfs4"))
+
+
+def _containers_see(d: Doctor, mp: str, fstypes: tuple[str, ...]) -> None:
+    """Containers using storage at MP must see it, not the locked folder underneath."""
+    rc, ids = _run("docker", "ps", "-q")
+    for cid in ids.split():
+        i = _inspect(cid)
+        pid = (i.get("State") or {}).get("Pid")
+        for m in i.get("Mounts") or []:
+            src = m.get("Source", "")
+            if m.get("Type") == "bind" and (src == mp or src.startswith(mp + "/")) and pid:
+                try:
+                    lines = Path(f"/proc/{pid}/mountinfo").read_text().splitlines()
+                except OSError:
+                    continue
+                dest, best, fs = m.get("Destination", ""), -1, ""
+                for ln in lines:
+                    parts = ln.split()
+                    mpnt = parts[4]
+                    if dest == mpnt or dest.startswith(mpnt.rstrip("/") + "/"):
+                        if len(mpnt) > best:
+                            best, fs = len(mpnt), parts[parts.index("-") + 1]
+                if fs and fs not in fstypes:
+                    d.bad(f"{i.get('Name', cid).lstrip('/')}: sees the local folder at {dest}, not the storage – sudo nebula mounts")
+                break
+
+
+def doctor_usb(d: Doctor) -> None:
+    """USB drives: each one connected and mounted, its space and SMART health, the pool,
+    and a USB link that keeps resetting."""
+    if not usb_on():
+        return
+    d.section = "USB drives"
+    byuuid = Path(env("USB_BYUUID", "/dev/disk/by-uuid"))
+    for fs, uuid, mp in usb_config():
+        if not (byuuid / uuid).exists():
+            d.bad(f"{mp}: its {fs} drive ({uuid}) isn't connected – apps using {env('USB_ROOT', '/mnt/usb')} "
+                  "are stopped until it is")
+            continue
+        if not os.path.ismount(mp):
+            d.bad(f"{mp}: the drive is connected but not mounted – sudo nebula deploy --only usb"
+                  + (" (NTFS: run chkdsk in Windows if it wasn't shut down cleanly)" if fs == "ntfs" else ""))
+            continue
+        try:
+            st = os.statvfs(mp)
+            free, size = st.f_bavail * st.f_frsize, st.f_blocks * st.f_frsize
+            pct = 100 - (100 * free // size) if size else 0
+            msg = f"{mp} ({fs}): {_tb(free)} free of {_tb(size)}"
+            (d.bad if pct >= 95 else d.warn if pct >= 90 else d.ok)(msg + (f" – {pct}% full" if pct >= 90 else ""))
+        except OSError:
+            d.bad(f"{mp}: not responding – sudo nebula mounts")
+            continue
+        rc, sm = _run("smartctl", "-H", "-d", "sat", str((byuuid / uuid).resolve()))
+        if rc == 127:
+            pass
+        elif "PASSED" in sm or re.search(r"SMART Health Status:\s*OK", sm):
+            d.ok(f"{mp}: SMART health OK")
+        elif "FAILED" in sm:
+            d.bad(f"{mp}: SMART says the drive is failing – copy what matters off it and replace it")
+        # (a USB enclosure that doesn't pass SMART through says nothing either way)
+    pool = env("USB_ROOT", "/mnt/usb")
+    if not os.path.ismount(pool):
+        d.bad(f"{pool}: the pool isn't mounted – apps using it are stopped – sudo nebula mounts")
+    else:
+        _containers_see(d, pool, ("fuse.mergerfs", "fuse"))
+    rc, kl = _run("journalctl", "-k", "--since", "-7 days", "--no-pager", "-q")
+    resets = len(re.findall(r"reset (?:SuperSpeed|high-speed|SuperSpeed Plus).*USB device|uas_eh_abort_handler", kl))
+    if resets >= 3:
+        d.warn(f"The USB connection reset {resets} times this week – try another port or cable, "
+               "and give the drive its own power if it has a power socket")
 
 
 def plex_remote_state(tok: str) -> dict:
@@ -3077,6 +3235,7 @@ def cmd_doctor() -> int:
 
     if not truenas():
         doctor_nas(d)
+        doctor_usb(d)
     doctor_apps(d)
 
     # Backups
@@ -3138,6 +3297,8 @@ def main(argv: list[str]) -> int:
         rc = cmd_doctor()
     elif cmd == "plex-login":
         rc = cmd_plex_login()
+    elif cmd == "usb-disks":
+        cmd_usb_disks()
     elif cmd == "smb-shares":
         cmd_smb_shares(rest[0], rest[1] if len(rest) > 1 else "-")
     elif cmd == "smb-layout":

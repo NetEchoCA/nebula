@@ -17,9 +17,11 @@ step_finish() {
     systemctl start --no-block nebula-backup.service
     info "First backup of the rebuilt server started in the background – check it with: sudo nebula backup status"
   fi
-  ok "Restore of ${RESTORE_FROM:-this server} complete (from the ${RESTORE_KIND:-nas} backup of ${RESTORE_SNAPSHOT_TIME:-latest})"
+  local where
+  case ${RESTORE_KIND:-nas} in usb) where="the USB drive's" ;; offsite) where="nova's offsite" ;; *) where="the NAS" ;; esac
+  ok "Restore of ${RESTORE_FROM:-this server} complete (from $where backup of ${RESTORE_SNAPSHOT_TIME:-latest})"
   /usr/local/sbin/nebula-notify -t white_check_mark "Restore complete" \
-    "Rebuilt ${RESTORE_FROM:-this server} from its ${RESTORE_KIND:-nas} backup of ${RESTORE_SNAPSHOT_TIME:-latest}." || true
+    "Rebuilt ${RESTORE_FROM:-this server} from $where backup of ${RESTORE_SNAPSHOT_TIME:-latest}." || true
   [[ ${RESTORE_KIND:-nas} == offsite ]] &&
     info "Restored from nova's copy: once the NAS is fine again, the next nightly backup goes there as usual."
   return 0

@@ -110,6 +110,17 @@ restore_apply >"$T/apply2.log" 2>&1 || { cat "$T/apply2.log"; echo "FAIL apply (
 truth "nova copy: kept as the second copy" grep -q "^BACKUP_SECONDARY=$T/second/repo" "$NEBULA_CONF"
 truth "restore pending (offsite)" grep -q '^RESTORE_KIND=offsite' "$NEBULA_STATE/restore-pending"
 
+# a USB drive's copy (no NAS on the new machine): the config's own backup folder is kept and
+# the wizard's read-only mount of the drive never becomes the second copy
+rm -rf -- "${T:?}/etc/"* "${T:?}/state/"*
+NAS_HOST="" SMB_USERNAME="" SMB_PASSWORD=""
+R_REPO="$T/nas/backups/nebula/PlexServer" R_PASSWORD='Old Pass 1!' R_FROM="" R_KIND=usb
+restore_check >"$T/check3.log" 2>&1 || { cat "$T/check3.log"; echo "FAIL check (usb)"; fail=1; }
+restore_apply >"$T/apply3.log" 2>&1 || { cat "$T/apply3.log"; echo "FAIL apply (usb)"; fail=1; }
+truth "usb copy: no second copy pointed at the wizard's mount" bash -c "! grep -q '^BACKUP_SECONDARY=$T/nas' '$NEBULA_CONF'"
+truth "usb copy: the drive's backup folder kept" bash -c "! sed -n '/# >>> nebula restore/,/# <<< nebula restore/p' '$NEBULA_CONF' | grep -qE '^(BACKUP_SHARE|NAS_HOST)='"
+truth "restore pending (usb)" grep -q '^RESTORE_KIND=usb' "$NEBULA_STATE/restore-pending"
+
 # the apps step then restores the app folders from nova's copy
 bash bin/nebula-backup restore PlexServer --offsite >"$T/restore.log" 2>&1 || { cat "$T/restore.log"; echo "FAIL restore"; fail=1; }
 check "app data back from nova's copy" "$(cat "$T/srv/docker/sonarr/config/sonarr.db" 2>/dev/null)" "db"

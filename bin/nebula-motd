@@ -60,6 +60,24 @@ for entry in ${NAS_SHARES:-}; do
   fi
 done
 
+# USB drives (pooled)
+if [[ ${USB:-no} =~ ^(1|y|yes|true|on)$ && -n ${USB_DISKS:-} ]]; then
+  pool=${USB_ROOT:-/mnt/usb}
+  if mountpoint -q "$pool" 2>/dev/null && timeout 2 stat -t "$pool" >/dev/null 2>&1; then
+    n=0 up=0
+    for entry in $USB_DISKS; do
+      n=$((n + 1)); u=${entry#*:}
+      mp="${USB_DISK_ROOT:-/mnt/disks}/usb-$(s=${u//[^A-Za-z0-9]/}; s=${s,,}; echo "${s:0:8}")"
+      mountpoint -q "$mp" 2>/dev/null && up=$((up + 1))
+    done
+    free=$(df -h --output=avail "$pool" 2>/dev/null | tail -1 | tr -d ' ')
+    if ((up == n)); then row "USB" "$OK $pool · $n drive(s) · $free free"
+    else row "USB" "$BAD $pool ${R}$((n - up)) of $n drive(s) missing${Z} – the guard is retrying (nebula status)"; fi
+  else
+    row "USB" "$BAD $pool ${R}offline${Z} – the guard is retrying (nebula status)"
+  fi
+fi
+
 # Apps
 root=${DOCKER_ROOT:-/srv/docker}
 if command -v docker >/dev/null 2>&1; then

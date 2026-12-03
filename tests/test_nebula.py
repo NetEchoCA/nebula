@@ -9,6 +9,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest import mock
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
@@ -1363,6 +1364,75 @@ class AdoptedDoctorTests(EngineTest):
         self.assertIn("plex: running", texts)
         self.assertTrue(any(t.startswith("sonarr: Exited") for t in texts))
         self.assertFalse(any("no containers" in t for t in texts))
+
+
+class UsbTests(EngineTest):
+    def setup_disks(self, **env):
+        byid = self.tmp / "by-id"
+        byid.mkdir()
+        for name, dev in (("usb-JMicron_Disk1-0:0", "sdb"), ("ata-WDC_WD80EFPX_AAA1", "sdb"),
+                          ("ata-ST8000VN004_BBB2", "sdc"), ("ata-ST4000DM004_CCC3", "sdd"),
+                          ("ata-WDC_WD80EFPX_AAA1-part1", "sdb1"), ("usb-Stick_Boot-0:0", "sda"),
+                          ("ata-WD_Elements_EEE5", "sdf"), ("ata-Seagate_Old_FFF6", "sdg")):
+            (byid / name).symlink_to(f"../../{dev}")
+        disk = lambda n, tran, size, model, serial, **kw: dict(name=n, path=f"/dev/{n}", type="disk", tran=tran,
+                                                               size=size, model=model, serial=serial, **kw)
+        part = lambda n, size, **kw: dict(name=n, type="part", size=size, **kw)
+        js = {"blockdevices": [
+            disk("sda", "usb", 32_000_000_000, "Boot Stick", "S0", children=[part("sda1", 1, mountpoint="/", fstype="ext4")]),
+            disk("sdb", "usb", 8_001_563_222_016, "WDC WD80EFPX", "AAA1"),
+            disk("sdc", "usb", 8_001_563_222_016, "ST8000VN004", "BBB2",
+                 children=[part("sdc1", 8_000_000_000_000, fstype="zfs_member", label="tank")]),
+            disk("sdd", "usb", 4_000_787_030_016, "ST4000DM004", "CCC3",
+                 children=[part("sdd1", 100_000_000, fstype="vfat", uuid="AB12-CD34"),
+                           part("sdd2", 4_000_000_000_000, fstype="ntfs", label="Movies", uuid="0123456789ABCDEF")]),
+            disk("sdf", "usb", 5_000_000_000_000, "WD Elements", "EEE5",
+                 children=[part("sdf1", 5_000_000_000_000, fstype="exfat", uuid="5E5E-5E5E",
+                                mountpoint="/media/abhay/Elements")]),
+            disk("sdg", "usb", 2_000_000_000_000, "Seagate Old", "FFF6",
+                 children=[part("sdg1", 2_000_000_000_000, fstype="ext4", uuid="1111aaaa-0000-4000-8000-000000000001",
+                                mountpoint=str(self.tmp / "disks" / "usb-1111aaaa"))]),
+            disk("sde", "sata", 1_000_000_000_000, "Internal", "D4"),
+            disk("nvme0n1", "nvme", 500_000_000_000, "Samsung", "E5"),
+        ]}
+        (self.tmp / "lsblk.json").write_text(json.dumps(js))
+        return load_engine(self.tmp, NEBULA_LSBLK_JSON=str(self.tmp / "lsblk.json"), NEBULA_BYID_DIR=str(byid),
+                           USB_DISK_ROOT=str(self.tmp / "disks"), **env)
+
+    def test_usb_drives_and_what_is_on_them(self):
+        n = self.setup_disks()
+        disks = {x["dev"]: x for x in n.usb_disks()}
+        self.assertEqual(sorted(disks), ["/dev/sdb", "/dev/sdc", "/dev/sdd", "/dev/sdf", "/dev/sdg"])  # not the boot stick, SATA, NVMe
+        self.assertEqual(disks["/dev/sdb"]["id"], "ata-WDC_WD80EFPX_AAA1")        # ata- name preferred, no -part
+        self.assertEqual(disks["/dev/sdb"]["state"], "empty")
+        self.assertEqual(disks["/dev/sdc"]["state"], "data")                      # a ZFS member: format only
+        d = disks["/dev/sdd"]                                                     # the big NTFS partition, not the small one
+        self.assertEqual((d["state"], d["fstype"], d["uuid"]), ("keep", "ntfs", "0123456789ABCDEF"))
+        self.assertIn("ntfs 'Movies'", d["detail"])
+        self.assertEqual(disks["/dev/sdf"]["state"], "mounted")                   # in use elsewhere: left alone
+        self.assertEqual(disks["/dev/sdg"]["state"], "keep")                      # mounted by nebula already: fine
+        self.assertEqual(n._tb(disks["/dev/sdb"]["size"]), "8.0 TB")
+
+    def test_mountpoint_names(self):
+        n = load_engine(self.tmp, USB="yes", USB_DISKS="ext4:1111AAAA-0000 ntfs:0123456789ABCDEF")
+        self.assertEqual([x[2] for x in n.usb_config()], ["/mnt/disks/usb-1111aaaa", "/mnt/disks/usb-01234567"])
+
+    def test_doctor_usb(self):
+        byuuid = self.tmp / "by-uuid"
+        byuuid.mkdir()
+        (byuuid / "1111aaaa").touch()
+        n = load_engine(self.tmp, USB="yes", USB_DISKS="ext4:1111aaaa ntfs:2222bbbb", USB_BYUUID=str(byuuid),
+                        USB_DISK_ROOT=str(self.tmp / "disks"), USB_ROOT=str(self.tmp / "usb"))
+        n._run = lambda *a, **k: (0, "SMART overall-health self-assessment test result: FAILED!") if a[0] == "smartctl" else (1, "")
+        st = type("S", (), dict(f_bavail=4, f_frsize=1_000_000_000_000, f_blocks=100))()
+        d = n.Doctor()
+        with mock.patch("os.path.ismount", lambda p: p.endswith("usb-1111aaaa")), mock.patch("os.statvfs", lambda p: st):
+            n.doctor_usb(d)
+        texts = [f"{lvl}:{t}" for _, lvl, t in d.results]
+        self.assertTrue(any(t.startswith("bad:") and "usb-1111aaaa (ext4)" in t and "96% full" in t for t in texts), texts)
+        self.assertTrue(any(t.startswith("bad:") and "SMART says the drive is failing" in t for t in texts))
+        self.assertTrue(any(t.startswith("bad:") and "usb-2222bbbb" in t and "isn't connected" in t for t in texts))
+        self.assertTrue(any(t.startswith("bad:") and "the pool isn't mounted" in t for t in texts))
 
 
 if __name__ == "__main__":

@@ -57,6 +57,19 @@ SMB_CREDENTIALS_FILE=""            # blank = /home/$ADMIN_USER/.smbcredentials
 NAS_STOP_APPS_WHEN_DOWN="yes"
 GUARD_WAIT="30"                    # minutes a check keeps waiting (every 30 s) for an offline NAS
 
+# ---- USB hard drives -------------------------------------------------------
+# Drives plugged into this server by USB, each mounted on its own folder
+# (USB_DISK_ROOT/usb-<uuid>) and pooled by mergerfs into USB_ROOT: use USB_ROOT/data as
+# MEDIA_ROOT, and one drive's folder as BACKUP_SHARE. The wizard lists the drives and
+# fills these in.
+USB="no"
+USB_DISKS=""                       # each drive as fstype:UUID (ext4, xfs, btrfs, ntfs, exfat)
+USB_FORMAT=""                      # by-id-name=UUID: drives to format as ext4 with that UUID (confirmed in the wizard; emptied once done)
+#USB_ROOT="/mnt/usb"
+#USB_DISK_ROOT="/mnt/disks"
+#USB_MIN_FREE="20G"                # a drive with less free space gets no new files
+#USB_WARN_PERCENT="95"             # alert when a drive is this full
+
 # ---- Backups (restic) -------------------------------------------------------
 # Nightly: /etc/nebula, the app folders, each app's settings + database (apps
 # are stopped a few seconds each) and an Immich database dump. Caches, logs and

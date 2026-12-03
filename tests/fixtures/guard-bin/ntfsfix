@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Fake ntfsfix for tests/test_guard.sh: clears the "dirty" NTFS drive so it mounts again.
+echo "ntfsfix $*" >>"$FAKE/docker.log"
+touch "$FAKE/mount-ok"

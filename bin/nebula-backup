@@ -46,14 +46,18 @@ fi
 
 log()  { logger -t nebula-backup -- "$*" 2>/dev/null; printf '%s %s\n' "$(date '+%H:%M:%S')" "$*"; }
 
-# The NAS mountpoint holding the backups: BACKUP_SHARE, else the share with MEDIA_ROOT
+# Where the backups go: BACKUP_SHARE, else the NAS share holding MEDIA_ROOT, else the
+# first USB drive (one drive, never the pool: a restic repo spread over drives breaks
+# when any of them dies)
 backup_share() {
   [[ -n ${BACKUP_SHARE:-} ]] && { printf '%s' "$BACKUP_SHARE"; return; }
   local mp best=""
   while IFS=$'\t' read -r _ mp; do
     [[ ${MEDIA_ROOT:-} == "$mp" || ${MEDIA_ROOT:-} == "$mp"/* ]] && best=$mp
   done < <(nas_shares)
-  printf '%s' "${best:-$(nas_shares | head -1 | cut -f2)}"
+  [[ -z $best ]] && best="$(nas_shares | head -1 | cut -f2)"
+  [[ -z $best ]] && best="$(usb_disks | head -1 | cut -f3)"
+  printf '%s' "$best"
 }
 SHARE="$(backup_share)"
 REPO="$SHARE/${BACKUP_PATH:-backups/nebula}/$NAME"

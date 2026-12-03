@@ -1,7 +1,7 @@
 # nebula
 
 Takes a freshly installed Debian server to a working home media server in one command:
-admin users, protected NAS mounts, Docker, the app stack, and the apps already wired to
+admin users, protected NAS mounts or USB hard drives, Docker, the app stack, and the apps already wired to
 each other. You don't have to copy API keys between browser tabs.
 
 ```bash
@@ -59,6 +59,7 @@ questions again.
 | `base` | apt upgrade, base packages, hostname, timezone, unattended security upgrades, installs the `nebula` command |
 | `users` | creates the **stack admin** (`ADMIN_USER`, a name you choose during setup) and your personal admins (`SUDO_USERS`, e.g. `netecho`) with sudo + docker; optional SSH keys from GitHub |
 | `tailscale` | optional (`TAILSCALE=yes`): installs Tailscale, joins your tailnet (auth key or a login link) early in the wizard, then walks you through the admin console (key expiry, route approval, ACL lines) and checks each one, and can optionally make the server a **subnet router** so your LAN IPs work from anywhere ([docs/tailscale.md](docs/tailscale.md)). It's off by default, since only one machine per LAN needs it. The route can be approved automatically. It can also be an exit node and enable Tailscale SSH. |
+| `usb` | optional (`USB=yes`): formats the USB hard drives you chose to format, mounts each drive by its UUID on its own locked folder, pools them with mergerfs at `/mnt/usb`, keeps USB power saving off ([USB hard drives](#usb-hard-drives)) |
 | `nas` | writes `~<admin>/.smbcredentials`, a managed block in `/etc/fstab`, **locks the mountpoints**, mounts the shares, creates the folder layout, installs the mount guard |
 | `docker` | Docker Engine + compose plugin from Docker's apt repo, log rotation |
 | `stack` | renders one folder per app in `DOCKER_ROOT` (`/srv/docker/<app>/`: `compose.yml`, `.env` and the app's data in `config/`, the layout dockermgr-web manages), pre-seeds app configs, pulls and starts the containers, wires the apps together, generates Homepage |
@@ -155,6 +156,39 @@ share so the *arr apps can hardlink instead of copy:
 
 Hardlinks over SMB depend on the NAS. If yours doesn't support them, the *arr apps fall back to copying.
 
+## USB hard drives
+
+USB hard drives can hold the media, the downloads and the backups, instead of a NAS or alongside one.
+The wizard lists the drives plugged in by USB (never the one the system runs from) and asks about each:
+
+* **Keep its files.** A drive with ext4, XFS, btrfs, NTFS or exFAT on it is mounted as it is. Its files
+  show up in the pool, so a drive full of movies from a Windows PC can be used straight away. On NTFS and
+  exFAT everything belongs to the apps' user. exFAT has no hardlinks, so the *arr apps copy instead.
+* **Format it as ext4.** An empty drive is formatted during the install. A drive with data on it is only
+  formatted if you type its model name; anything else leaves it untouched.
+* **Skip it.** A drive that's already mounted somewhere else is always left alone.
+
+How it works:
+
+* Each drive is mounted by its filesystem UUID on its own folder, `/mnt/disks/usb-<uuid>`, so it doesn't
+  matter which USB port it's in. [mergerfs](https://github.com/trapexit/mergerfs) pools them into
+  `/mnt/usb`, and the media and downloads live in `/mnt/usb/data` (the layout below).
+* New files go to the drive with the most free space. A hardlink or a move stays on the drive its file is
+  on, so the *arr apps' hardlinks work. Nothing is stored twice: if a drive dies, what was on it is gone,
+  and the other drives are fine. The offsite backup on nova covers the server, not the media.
+* **Backups** go to one drive you pick, in `backups/nebula/<server>` on it, never spread across the pool.
+  A restic backup spread over several drives would break when any of them dies. The drive sits next to
+  the server, so a fire or theft takes both: the second copy on nova is what covers that.
+* Each drive's folder and `/mnt/usb` are locked while nothing is mounted on them, as for the NAS. fstab
+  uses `nofail` and a 10 s device timeout, so a drive that's unplugged never stops the boot.
+* **When a drive drops off** (a loose cable, a power blip), the guard stops the apps that use `/mnt/usb`
+  and sends one alert. When the drive is back, it mounts it again by UUID and starts the apps. USB
+  power saving, which can put a drive to sleep for good, is switched off.
+* `sudo nebula doctor` checks each drive: connected and mounted, space, SMART health (when the USB
+  enclosure passes it on) and a USB link that keeps resetting. `nebula status` lists them.
+
+To add a drive later, plug it in and run `sudo nebula deploy --reconfigure`.
+
 ## Backups
 
 Each night at `BACKUP_TIME` (04:00), [restic](https://restic.net) backs up the following to
@@ -223,7 +257,9 @@ and for adopted ones (`--adopt`).
 During the Debian install, create the same first user the old server had (e.g. `abhay`), so it gets the
 same user ID as the app files.
 
-**Where the backup comes from.** The NAS copy comes first:
+**Where the backup comes from.** The local copy comes first. If USB drives are plugged in, the wizard
+looks on them first: each is mounted read-only in turn until one holds nebula backups. The install then
+mounts the drives as before, with their files kept. Otherwise, the NAS:
 
 1. The wizard asks for the NAS address and login, lists its shares, and finds the servers backed up there.
 2. It asks for the backup password and checks the backup: its structure and that a complete backup is in
@@ -284,6 +320,7 @@ line ✓, ! or ✗, with the fix where there is one:
   Tailscale and its subnet route
 * **NAS:** each share online, and every container using it really sees the share, not the empty folder
   underneath
+* **USB drives:** each one connected, mounted, its space and SMART health, the pool, USB link resets
 * **Apps:** each one running and healthy, logins and API keys working, the *arr apps' own health warnings
   (e.g. "download client unavailable"), Prowlarr indexers, SABnzbd servers, Plex claimed and its libraries,
   Tautulli and Seerr connected, dockermgr-web answering
@@ -301,6 +338,8 @@ watcher report their own events. Each problem is sent **once when it starts and 
 | Alert | When |
 |---|---|
 | NAS share offline / back | the guard can't remount a share |
+| USB drive offline / back | a USB drive is missing or won't mount; the apps using `/mnt/usb` are stopped until it's back |
+| USB drive nearly full | a drive at `USB_WARN_PERCENT` (95%) |
 | Disk nearly full | `/`, the apps folder or Docker's disk at `DISK_WARN_PERCENT` (90%) |
 | App crashing / unhealthy | a container keeps restarting (3+ times in 15 min) or fails its health check |
 | No backup | no successful backup for 48 hours |

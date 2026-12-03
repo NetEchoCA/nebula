@@ -1,7 +1,7 @@
 # nebula – notes for Claude Code
 
 nebula sets up a Debian home server in one command (`deploy.sh` → `install.sh`). It covers the
-admin user, protected NAS mounts with a guard, Docker apps wired together through their APIs,
+admin user, protected NAS mounts and USB hard drives (pooled with mergerfs) with a guard, Docker apps wired together through their APIs,
 dockermgr-web, Tailscale, restic backups, alerts and UPS. `install.sh --adopt` brings an existing
 Docker server up to date without touching its apps. The README has the details.
 

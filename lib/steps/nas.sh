@@ -145,11 +145,12 @@ _write_fstab() {
   # Collapse runs of blank lines left behind by previous runs
   cat -s "$tmp" >/etc/fstab; rm -f "$tmp"
   systemctl daemon-reload
-  ok "fstab updated ($(wc -l <<<"$mps") share(s)); backup in $NEBULA_STATE"
+  local nshares; nshares=$(grep -c . <<<"$mps" || true)
+  if ((nshares > 0)); then ok "fstab updated ($nshares share(s)); backup in $NEBULA_STATE"; fi
 }
 
 # Docker does NOT wait for the NAS: apps that don't use it start right away.
-# Instead each share's mount unit triggers the guard the moment it mounts, which
+# Instead each share's mount unit (and the USB pool's and drives') triggers the guard the moment it mounts, which
 # restarts any container that came up before the share and still sees the empty,
 # locked folder underneath.
 _mount_triggers() {
@@ -163,7 +164,7 @@ _mount_triggers() {
     units+=("$unit")
     mkdir -p "/etc/systemd/system/$unit.wants"
     ln -sf /etc/systemd/system/nebula-mount-guard.service "/etc/systemd/system/$unit.wants/nebula-mount-guard.service"
-  done < <(_mountpoints)
+  done < <(storage_mountpoints)
   find /etc/systemd/system -maxdepth 1 -name '*.mount.wants' -type d -empty -delete 2>/dev/null || true
   mkdir -p /etc/systemd/system/nebula-mount-guard.service.d
   if ((${#units[@]})); then
@@ -193,14 +194,16 @@ nas_create_layout() {
 }
 
 _path_is_live() {
-  # true when $1 is on a mounted share, or is not under any configured mountpoint
+  # true when $1 is on mounted storage (a NAS share, the USB pool or a USB drive), or is
+  # not under any of them
   local p=$1 mp
   while IFS= read -r mp; do
     if [[ $p == "$mp" || $p == "$mp"/* ]]; then
+      if usb_on && [[ $mp == "${USB_ROOT:-/mnt/usb}" ]]; then usb_pool_ok; return; fi
       mountpoint -q "$mp" && timeout 15 stat -t "$mp" >/dev/null 2>&1
       return
     fi
-  done < <(_mountpoints | tac)
+  done < <(storage_mountpoints | awk '{print length, $0}' | sort -rn | cut -d' ' -f2-)
   return 0
 }
 
@@ -283,7 +286,7 @@ step_nas() {
   install -m 644 "$NEBULA_SRC/systemd/nebula-mount-guard.timer" /etc/systemd/system/
   _mount_triggers
   systemctl daemon-reload
-  if [[ -n ${NAS_SHARES:-} ]]; then
+  if [[ -n ${NAS_SHARES:-} ]] || usb_on; then
     systemctl enable --now nebula-mount-guard.timer >/dev/null 2>&1
     # An older watchdog doing the same job (media-stack-recover) is switched off now that the
     # guard covers it; its files are kept in $NEBULA_STATE/replaced
@@ -293,7 +296,7 @@ step_nas() {
     fi
     # first run now: locks the folders under mounted shares and checks every container
     systemctl start --no-block nebula-mount-guard.service
-    ok "nebula-mount-guard active (on each share mount, after boot, every 5 minutes)"
+    ok "nebula-mount-guard active (when storage mounts, after boot, every 5 minutes)"
   else
     systemctl disable --now nebula-mount-guard.timer >/dev/null 2>&1 || true
   fi

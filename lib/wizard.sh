@@ -20,6 +20,7 @@ declare -A APP_DESC=(
 WIZARD_VARS=(
   SERVER_HOSTNAME TIMEZONE STATIC_IP STATIC_ADDRESS STATIC_GATEWAY STATIC_DNS ADMIN_USER ADMIN_PASSWORD_HASH SUDO_USERS SSH_GITHUB_KEYS
   NAS_HOST NAS_SHARES SMB_USERNAME SMB_PASSWORD SMB_DOMAIN SMB_VERSION
+  USB USB_DISKS USB_FORMAT
   LIB_MOVIES LIB_TV LIB_MUSIC DL_TORRENTS DL_USENET
   MEDIA_ROOT PHOTOS_ROOT APPS APP_USERNAME APP_PASSWORD APP_EMAIL
   QBIT_VPN VPN_SERVICE_PROVIDER VPN_TYPE WIREGUARD_PRIVATE_KEY WIREGUARD_ADDRESSES
@@ -100,6 +101,7 @@ wizard_nas() {
   ask NAS_HOST "NAS address (IP or hostname, blank = no NAS)"
   if [[ -z $NAS_HOST ]]; then
     NAS_SHARES=""
+    if is_yes "${USB:-no}"; then MEDIA_ROOT="${USB_ROOT:-/mnt/usb}/data"; return 0; fi
     ask MEDIA_ROOT "Folder holding media + downloads (mounted as /data in apps)"
     return 0
   fi
@@ -266,21 +268,110 @@ wizard_nas() {
   ok "NAS: ${NAS_SHARES// /, }  (media in $MEDIA_ROOT)"
 }
 
+# ---- USB hard drives, pooled into one folder -------------------------------------------
+# Shows the USB drives and what's on them, and asks about each: keep its files (it's
+# mounted as it is), format it as ext4 (a drive with data on it only if you type its
+# name), or leave it out. A drive already in use somewhere else is left alone.
+declare -A WIZ_USB_LABEL=()     # drive mountpoint -> "model size", for the backup question
+wizard_usb() {
+  section "USB hard drives"
+  local -a rows=(); local ans i
+  mapfile -t rows < <(nebula_py usb-disks 2>/dev/null)
+  [[ -f $NEBULA_CONF ]] || { if ((${#rows[@]})); then USB=yes; else USB=no; fi; }
+  if ((${#rows[@]})); then
+    info "Found ${#rows[@]} USB drive(s). They can hold the media, downloads and backups – instead of, or as well as, a NAS."
+  else
+    info "No USB drives connected. USB hard drives can hold the media, downloads and backups instead of a NAS."
+  fi
+  ask_yn USB "Use USB hard drives for storage?"
+  [[ $USB == yes ]] || { USB_DISKS="" USB_FORMAT=""; return 0; }
+  while ((${#rows[@]} == 0)); do
+    warn "No USB drives found – plug them in (and switch them on, if they have a switch)."
+    have_tty || { USB=no; return 0; }
+    ans=""; ask ans "Press Enter to look again (s = no USB drives)" ""
+    [[ ${ans,,} == s* ]] && { USB=no; return 0; }
+    mapfile -t rows < <(nebula_py usb-disks 2>/dev/null)
+  done
+  info "Several drives are pooled into one folder (${USB_ROOT:-/mnt/usb}). Nothing is copied twice: if a"
+  info "drive dies, what was on it is gone (the backups on nova are not), the other drives are fine."
+
+  local r id dev size model serial state fstype uuid detail what def new mp
+  local had=" ${USB_DISKS:-} "
+  USB_DISKS="" USB_FORMAT=""
+  for r in "${rows[@]}"; do
+    IFS=$'\t' read -r id dev size model serial state fstype uuid detail <<<"$r"
+    tprintf '\n  %s%s%s  %s  (serial %s)\n' "$C_BOLD" "$model" "$C_RESET" "$size" "$serial"
+    case $state in
+      mounted) info "In use: $detail – left alone."; continue ;;
+      empty)   tprintf '    empty\n' ;;
+      *)       tprintf '    has: %s\n' "$detail" ;;
+    esac
+    if [[ $id == - ]]; then warn "It has no stable name in /dev/disk/by-id – left out"; continue; fi
+    if [[ $state == keep ]]; then
+      tprintf '    k) keep its files – used as it is (%s)\n    f) format it as ext4 – erases everything on it\n    s) skip it\n' "$fstype"
+      def=k; [[ -f $NEBULA_CONF && $had != *":$uuid "* ]] && def=s
+      what=""; ask what "This drive" "$def"
+    elif [[ $state == empty ]]; then
+      what=yes; ask_yn what "Use it? (formatted as ext4)"
+      if [[ $what == yes ]]; then what=f; else what=s; fi
+    else
+      tprintf '    It has nothing nebula can use as it is: f) format it as ext4 (erases everything)  s) skip it\n'
+      what=""; ask what "This drive" s
+    fi
+    case ${what,,} in
+      k*)
+        USB_DISKS+="${USB_DISKS:+ }$fstype:$uuid"
+        mp="$(usb_disk_mp "$uuid")"; WIZ_USB_LABEL[$mp]="$model $size"
+        [[ $fstype == exfat ]] && info "exFAT has no hardlinks: downloads on it are copied into the library, not linked."
+        [[ $fstype == ntfs ]] && info "NTFS works, but ext4 is safer on Linux: if an NTFS drive is unplugged while in use, the last minute or so of downloads on it can be lost."
+        ok "$model: kept as it is" ;;
+      f*)
+        if [[ $state != empty ]]; then
+          warn "$model ($size, serial $serial) has data on it: $detail. Formatting erases everything on it."
+          ans=""; ask ans "Type $model to erase it, or press Enter to skip it" ""
+          if [[ $ans != "$model" ]]; then info "$model skipped – nothing on it is touched."; continue; fi
+        fi
+        new="$(cat /proc/sys/kernel/random/uuid)"
+        USB_DISKS+="${USB_DISKS:+ }ext4:$new"; USB_FORMAT+="${USB_FORMAT:+ }$id=$new"
+        mp="$(usb_disk_mp "$new")"; WIZ_USB_LABEL[$mp]="$model $size"
+        ok "$model: formatted as ext4 during the install" ;;
+      *) info "$model skipped." ;;
+    esac
+  done
+  if [[ -z $USB_DISKS ]]; then warn "No drives chosen – no USB storage."; USB=no; return 0; fi
+  ok "USB drives: $(wc -w <<<"$USB_DISKS") pooled at ${USB_ROOT:-/mnt/usb}${USB_FORMAT:+ (formatted during the install: $(wc -w <<<"$USB_FORMAT"))}"
+}
+
+# With both USB drives and a NAS: where the media lives
+wizard_usb_media() {
+  is_yes "${USB:-no}" || return 0
+  local usb_data="${USB_ROOT:-/mnt/usb}/data" pick=1
+  if [[ -z ${NAS_SHARES:-} ]]; then MEDIA_ROOT=$usb_data; return 0; fi
+  tprintf '    1) on the USB drives (%s)\n    2) on the NAS (%s)\n' "$usb_data" "$MEDIA_ROOT"
+  ask pick "Where should the media and downloads live?" 1
+  [[ $pick == 2 ]] || MEDIA_ROOT=$usb_data
+}
+
 wizard_backup() {
   section "Backups"
-  if [[ -z ${NAS_SHARES:-} ]]; then
-    info "No NAS shares, so no backups (they're stored on the NAS)."; BACKUP=no; return 0
+  if [[ -z ${NAS_SHARES:-} ]] && ! is_yes "${USB:-no}"; then
+    info "No NAS share or USB drive, so no backups (they need one of them)."; BACKUP=no; return 0
   fi
   info "Every night: this server's settings, every app's settings + database and the Immich database"
   info "(typically 1-5 GB, then tens of MB a night; old copies pruned; capped at ${BACKUP_MAX_SIZE:-20G})."
   [[ -f $NEBULA_CONF ]] || BACKUP=yes
-  ask_yn BACKUP "Back up to the NAS every night?"
+  if [[ -n ${NAS_SHARES:-} ]]; then ask_yn BACKUP "Back up to the NAS every night?"
+  else ask_yn BACKUP "Back up to a USB drive every night?"; fi
   [[ $BACKUP == yes ]] || return 0
 
   # The mounted shares, plus the NAS's other shares (e.g. a "backup" share), which get
-  # mounted just for the backups, outside the folder the apps see.
+  # mounted just for the backups, outside the folder the apps see. USB: one drive, never
+  # the pool (a backup spread over drives breaks when any of them dies).
   local -a mps=() extra=(); local entry i def="" pick sh
-  for entry in $NAS_SHARES; do mps+=("${entry#*=}"); done
+  if is_yes "${USB:-no}"; then
+    for entry in ${USB_DISKS:-}; do mps+=("$(usb_disk_mp "${entry#*:}")"); done
+  fi
+  for entry in ${NAS_SHARES:-}; do mps+=("${entry#*=}"); done
   while IFS= read -r sh; do
     [[ -n $sh && $sh != *" "* && " $NAS_SHARES " != *" $sh="* ]] && extra+=("$sh")
   done <<<"${NAS_SHARE_LIST:-}"
@@ -290,7 +381,7 @@ wizard_backup() {
   ((${#bk[@]})) && extra=("${bk[@]}")
   if ((${#mps[@]} + ${#extra[@]} > 1)); then
     for i in "${!mps[@]}"; do
-      tprintf '    %d) %s\n' $((i + 1)) "${mps[$i]}"
+      tprintf '    %d) %s%s\n' $((i + 1)) "${mps[$i]}" "${WIZ_USB_LABEL[${mps[$i]}]:+  (USB drive ${WIZ_USB_LABEL[${mps[$i]}]})}"
       [[ ${mps[$i]} == "${BACKUP_SHARE:-}" ]] && def=$((i + 1))
       [[ -z $def && -z ${BACKUP_SHARE:-} && ${mps[$i],,} == *backup* ]] && def=$((i + 1))
     done
@@ -298,7 +389,7 @@ wizard_backup() {
       tprintf '    %d) the NAS share "%s" (mounted just for backups at %s)\n' $((${#mps[@]} + i + 1)) "${extra[$i]}" "$(_backup_mp "${extra[$i]}")"
       [[ -z $def && ${extra[$i],,} == *backup* ]] && def=$((${#mps[@]} + i + 1))
     done
-    ask pick "Which share keeps the backups?" "${def:-1}"
+    ask pick "Where do the backups go?" "${def:-1}"
     if [[ $pick =~ ^[0-9]+$ ]] && ((pick >= 1 && pick <= ${#mps[@]})); then
       BACKUP_SHARE="${mps[$((pick - 1))]}"
     elif [[ $pick =~ ^[0-9]+$ ]] && ((pick > ${#mps[@]} && pick <= ${#mps[@]} + ${#extra[@]})); then
@@ -315,6 +406,9 @@ wizard_backup() {
     warn "The backups go in a media share, where the apps can see them. A separate share (e.g. \"backup\" on the NAS) is safer."
   fi
   info "Stored in $BACKUP_SHARE/${BACKUP_PATH:-backups/nebula}/${SERVER_HOSTNAME:-$(hostname -s)}"
+  if [[ $BACKUP_SHARE == "${USB_DISK_ROOT:-/mnt/disks}/"* ]]; then
+    info "The drive sits next to the server, so a fire or theft takes both: the second copy (nova) is what covers that."
+  fi
 
   if [[ -z ${BACKUP_PASSWORD:-} ]]; then
     local pw2=""
@@ -666,7 +760,9 @@ run_wizard() {
   SUDO_USERS="${others[*]}"
   ask SSH_GITHUB_KEYS "Import SSH keys from GitHub user (blank = skip)"
 
+  wizard_usb
   wizard_nas
+  wizard_usb_media
   wizard_backup
 
   section "Apps"
@@ -873,6 +969,15 @@ validate_config() {
   if [[ -n ${DOCKERMGR_WEB_PASSWORD:-} && ${#DOCKERMGR_WEB_PASSWORD} -lt 10 ]]; then errs+=("DOCKERMGR_WEB_PASSWORD must be at least 10 characters"); fi
   if [[ -n ${DOCKERMGR_WEB_USER:-} && ! $DOCKERMGR_WEB_USER =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$ ]]; then errs+=("DOCKERMGR_WEB_USER '$DOCKERMGR_WEB_USER' is not a valid dockermgr-web account name"); fi
   if [[ -n ${NAS_SHARES:-} && -z ${NAS_HOST:-} ]]; then errs+=("NAS_SHARES is set but NAS_HOST is empty"); fi
+  if is_yes "${USB:-no}"; then
+    [[ -n ${USB_DISKS:-} ]] || errs+=("USB=yes needs USB_DISKS (each drive as fstype:UUID)")
+    for a in ${USB_DISKS:-}; do
+      [[ $a =~ ^(ext4|xfs|btrfs|ntfs|exfat):[A-Za-z0-9-]+$ ]] || errs+=("USB_DISKS: '$a' should be fstype:UUID (ext4, xfs, btrfs, ntfs or exfat)")
+    done
+    for a in ${USB_FORMAT:-}; do
+      [[ " ${USB_DISKS:-} " == *" ext4:${a#*=} "* ]] || errs+=("USB_FORMAT names $a, whose UUID isn't an ext4 drive in USB_DISKS")
+    done
+  fi
   if [[ -n ${CLOUDFLARE_DNS_API_TOKEN:-} && -n ${DOMAIN:-} && -z ${APP_EMAIL:-} && -z ${NPM_EMAIL:-} ]] && app_enabled npm; then
     errs+=("APP_EMAIL is required for the Let's Encrypt certificate (it's the expiry-notice contact)")
   fi

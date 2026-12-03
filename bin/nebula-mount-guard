@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
-# nebula-mount-guard – keep NAS shares mounted and every container attached to them.
+# nebula-mount-guard – keep NAS shares and USB hard drives mounted and every container
+# attached to them.
 #
 # Runs 45 s after boot, the moment a share mounts, and 5 minutes after each run
 # finishes (runs never overlap).
 #   nebula-mount-guard        normal run (logs to the journal)
 #   nebula-mount-guard -v     also report what is fine
 #
-# Each run, for every share in NAS_SHARES (/etc/nebula/nebula.conf):
+# Each run, for every share in NAS_SHARES and the USB drives' pool (USB=yes) in
+# /etc/nebula/nebula.conf:
 #   1. Locks the folder underneath the mountpoint (chmod 000 + chattr +i), even
 #      while the share is mounted (through a bind mount of the disk below), so an
 #      app can never write to the system disk. Data already hidden there is
@@ -21,6 +23,10 @@
 #                 is sent once, and the guard waits for the NAS to answer (every
 #                 30 s, up to GUARD_WAIT minutes), mounts it from fstab (retrying
 #                 every 15 s), then brings the containers back.
+#      USB drives -> the pool (USB_ROOT, mergerfs) counts as down when any of its
+#                 drives is missing, unmounted or not responding. "Answers" means
+#                 every drive is connected again; the guard then unmounts the dead
+#                 drive mounts, mounts each drive from fstab and then the pool.
 #   A container that borrows another's network (qBittorrent behind gluetun) is
 #   only (re)started once that container is running and healthy.
 set -uo pipefail
@@ -43,7 +49,22 @@ flock -n 9 || { echo "nebula-mount-guard: another run is in progress"; exit 0; }
 [[ -r $CONF ]] || { echo "nebula-mount-guard: $CONF not found"; exit 0; }
 # shellcheck disable=SC1090
 source "$CONF"
-[[ -n ${NAS_SHARES:-} ]] || exit 0
+# What the guard looks after: "nas|mountpoint" per share, "usb|mountpoint" for the USB pool
+STORAGE=()
+for entry in ${NAS_SHARES:-}; do STORAGE+=("nas|${entry#*=}"); done
+USB_ROOT=${USB_ROOT:-/mnt/usb}
+BYUUID=${USB_BYUUID:-/dev/disk/by-uuid}
+declare -A USB_MP=() USB_FS=()     # fs UUID -> the drive's own mountpoint / its filesystem
+if [[ ${USB:-no} =~ ^(1|y|yes|true|on)$ && -n ${USB_DISKS:-} ]]; then
+  STORAGE+=("usb|$USB_ROOT")
+  for entry in $USB_DISKS; do
+    u=${entry#*:}; USB_FS[$u]=${entry%%:*}
+    USB_MP[$u]="${USB_DISK_ROOT:-/mnt/disks}/usb-$(s=${u//[^A-Za-z0-9]/}; s=${s,,}; echo "${s:0:8}")"
+  done
+fi
+((${#STORAGE[@]})) || exit 0
+kind_of() { local e; for e in "${STORAGE[@]}"; do [[ ${e#*|} == "$1" ]] && { echo "${e%%|*}"; return; }; done; echo nas; }
+what_of() { [[ $(kind_of "$1") == usb ]] && echo "USB drive" || echo "NAS share"; }
 WAIT_SECONDS=$(( ${GUARD_WAIT:-30} * 60 ))
 
 log()  { logger -t nebula-mount-guard -- "$*" 2>/dev/null; echo "$*"; }
@@ -64,8 +85,19 @@ clear_alert() {  # clear_alert KEY "Title" "Message"
 }
 key_of() { systemd-escape -p "$1" 2>/dev/null || tr '/' '-' <<<"$1"; }
 
+# One USB drive is fine: connected, mounted and answering
+usb_disk_ok() {
+  local u=$1 mp=${USB_MP[$1]}
+  [[ -e $BYUUID/$u ]] || return 1
+  mountpoint -q "$mp" || return 1
+  timeout 15 stat -t "$mp" >/dev/null 2>&1 && timeout 15 ls -A "$mp" >/dev/null 2>&1
+}
+
 is_healthy() {
-  local mp=$1
+  local mp=$1 u
+  if [[ $(kind_of "$mp") == usb ]]; then
+    for u in "${!USB_MP[@]}"; do usb_disk_ok "$u" || return 1; done
+  fi
   mountpoint -q "$mp" || return 1
   timeout 15 stat -t "$mp" >/dev/null 2>&1 || return 1
   timeout 15 ls -A "$mp" >/dev/null 2>&1 || return 1
@@ -85,7 +117,50 @@ nas_host_port() {
   if [[ -n ${GUARD_PORT:-} ]]; then echo "$host $GUARD_PORT"      # tests
   elif [[ $fs == nfs* ]]; then echo "$host 2049"; else echo "$host 445"; fi
 }
-nas_answers() { local h p; read -r h p < <(nas_host_port "$1"); [[ -n $h ]] && timeout 3 bash -c "</dev/tcp/$h/$p" 2>/dev/null; }
+nas_answers() {
+  local h p d
+  if [[ $(kind_of "$1") == usb ]]; then   # the drives "answer" once they're all connected
+    for d in "${!USB_MP[@]}"; do [[ -e $BYUUID/$d ]] || return 1; done
+    return 0
+  fi
+  read -r h p < <(nas_host_port "$1"); [[ -n $h ]] && timeout 3 bash -c "</dev/tcp/$h/$p" 2>/dev/null
+}
+
+# Drives that dropped off USB: their old mounts are dead (the device is gone), so
+# unmount them; the drive comes back under a new device name and is mounted by UUID
+usb_drop_dead() {
+  local u mp
+  for u in "${!USB_MP[@]}"; do
+    mp=${USB_MP[$u]}
+    if mountpoint -q "$mp" && ! usb_disk_ok "$u"; then
+      log "$mp: its drive is gone or not responding – unmounting it"
+      umount "$mp" 2>/dev/null || umount -l "$mp" 2>/dev/null
+    fi
+  done
+}
+
+# Mount one drive from fstab. An NTFS drive that dropped off while mounted is left
+# marked "dirty" and won't mount until that's cleared: ntfsfix does the basic repair.
+usb_mount_disk() {
+  local u=$1 mp=${USB_MP[$1]}
+  timeout 60 mount "$mp" >/dev/null 2>&1 && return 0
+  if [[ ${USB_FS[$u]} == ntfs ]] && command -v ntfsfix >/dev/null 2>&1; then
+    log "$mp: the NTFS drive was unplugged while in use – clearing its dirty flag (ntfsfix)"
+    timeout 300 ntfsfix -d "$BYUUID/$u" >/dev/null 2>&1 || return 1
+    timeout 60 mount "$mp" >/dev/null 2>&1 && return 0
+  fi
+  return 1
+}
+
+# Every drive is connected again: mount each one, then the pool on top
+usb_remount() {
+  local mp=$1 u
+  usb_drop_dead
+  for u in "${!USB_MP[@]}"; do
+    mountpoint -q "${USB_MP[$u]}" || usb_mount_disk "$u" || return 1
+  done
+  mountpoint -q "$mp" || timeout 60 mount "$mp" >/dev/null 2>&1
+}
 
 # Lock the folder under a mountpoint. While mounted, reach it through a bind mount
 # of the filesystem below (mounting on top of a locked folder still works).
@@ -105,7 +180,7 @@ lock_mountpoint() {
     under=$mp
   fi
   fs="$(stat -f -c %T "$under" 2>/dev/null)"
-  if [[ -d $under && ! $fs =~ ^(cifs|smb2|smb3|nfs|nfs4|autofs)$ ]]; then
+  if [[ -d $under && ! $fs =~ ^(cifs|smb2|smb3|nfs|nfs4|autofs|fuse.*)$ ]]; then
     if lsattr -d "$under" 2>/dev/null | awk '{exit !($1 ~ /i/)}'; then
       touch "$mark"
       clear_alert "hidden-$(key_of "$mp")" "Nothing hidden under $mp any more" "Its folder on the local disk is empty and locked."
@@ -289,8 +364,8 @@ start_stopped_by_guard() {
     [[ -n $name ]] || continue
     line="$(grep "^$name|" <<<"$TABLE")" || continue      # container no longer exists
     ready=1
-    for entry in $NAS_SHARES; do
-      mp=${entry#*=}
+    for entry in "${STORAGE[@]}"; do
+      mp=${entry#*|}
       if uses_share "$line" "$mp" && [[ -z ${HEALTHY[$mp]:-} ]]; then ready=0; fi
     done
     if ((ready)); then
@@ -310,13 +385,20 @@ recover_share() {
   read -r host port < <(nas_host_port "$mp")
   while ((waited <= WAIT_SECONDS)); do
     if nas_answers "$mp"; then
-      if timeout 60 mount "$mp" >/dev/null 2>&1 || mountpoint -q "$mp"; then
+      if [[ $(kind_of "$mp") == usb ]]; then
+        usb_remount "$mp"
+        is_healthy "$mp" && return 0
+      elif timeout 60 mount "$mp" >/dev/null 2>&1 || mountpoint -q "$mp"; then
         is_healthy "$mp" && return 0
       fi
       vlog "Mount of $mp failed, retrying in 15 s"
       sleep 15; waited=$((waited + 15))
     else
-      if ((!said)); then log "Waiting for the NAS at ${host:-?}:$port to answer..."; said=1; fi
+      if ((!said)); then
+        if [[ $(kind_of "$mp") == usb ]]; then log "Waiting for the USB drives to be connected again..."
+        else log "Waiting for the NAS at ${host:-?}:$port to answer..."; fi
+        said=1
+      fi
       ((WAIT_SECONDS == 0)) && return 1
       sleep "$POLL"; waited=$((waited + POLL))
     fi
@@ -332,19 +414,22 @@ declare -a DOWN=()
 rc=0
 
 # Pass 1: lock folders, fix everything on healthy shares, note the ones that are down
-for entry in $NAS_SHARES; do
-  mp=${entry#*=}
+for entry in "${STORAGE[@]}"; do
+  mp=${entry#*|}
   if is_healthy "$mp"; then
     HEALTHY[$mp]=1
     vlog "OK      $mp"
     lock_mountpoint "$mp"
+    if [[ $(kind_of "$mp") == usb ]]; then for u in "${!USB_MP[@]}"; do lock_mountpoint "${USB_MP[$u]}"; done; fi
     if [[ -e $STATE_DIR/alerts/guard-down-$(key_of "$mp") ]]; then
       log "$mp is back online"
-      clear_alert "down-$(key_of "$mp")" "NAS share back online" "$mp is back online."
+      clear_alert "down-$(key_of "$mp")" "$(what_of "$mp") back online" "$mp is back online."
     fi
     ((DOCKER_OK)) && attach_containers "$mp"
   else
-    if mountpoint -q "$mp"; then
+    if [[ $(kind_of "$mp") == usb ]]; then
+      usb_drop_dead          # the pool itself stays mounted: it serves the drives once they're back
+    elif mountpoint -q "$mp"; then
       log "$mp is mounted but not responding – lazy unmount"
       umount -l "$mp" 2>/dev/null || umount -f "$mp" 2>/dev/null
     fi
@@ -358,19 +443,24 @@ for mp in "${DOWN[@]}"; do
   vlog "DOWN    $mp"
   if [[ ${NAS_STOP_APPS_WHEN_DOWN:-yes} =~ ^(1|y|yes|true|on)$ ]] && ((DOCKER_OK)); then stop_dependents "$mp"; refresh; fi
   if ! nas_answers "$mp"; then
-    alert_once "down-$(key_of "$mp")" high "NAS share offline" \
+    alert_once "down-$(key_of "$mp")" high "$(what_of "$mp") offline" \
       "$mp is offline; its local folder is locked so nothing fills the disk. Apps using it are stopped until it's back. Checking every $POLL s."
   fi
   if recover_share "$mp"; then
     HEALTHY[$mp]=1
     log "Mounted $mp"
-    clear_alert "down-$(key_of "$mp")" "NAS share back online" "$mp is back online (remounted)."
+    clear_alert "down-$(key_of "$mp")" "$(what_of "$mp") back online" "$mp is back online (remounted)."
     if ((DOCKER_OK)); then refresh; attach_containers "$mp" "share was remounted"; fi
   else
     rc=1
     log "$mp is still offline – trying again in 5 minutes"
-    alert_once "down-$(key_of "$mp")" high "NAS share offline" \
-      "$mp is offline and the NAS isn't answering. Its local folder is locked; apps using it are stopped until it's back."
+    if [[ $(kind_of "$mp") == usb ]]; then
+      alert_once "down-$(key_of "$mp")" high "USB drive offline" \
+        "$mp is offline: not all its USB drives are connected, or one won't mount (sudo nebula doctor says which). Their folders are locked; apps using them are stopped until they're back."
+    else
+      alert_once "down-$(key_of "$mp")" high "NAS share offline" \
+        "$mp is offline and the NAS isn't answering. Its local folder is locked; apps using it are stopped until it's back."
+    fi
   fi
 done
 

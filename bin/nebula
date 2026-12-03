@@ -77,6 +77,22 @@ case $cmd in
         printf '  %soffline%s  %-28s //%s/%s  (locked)\n' "$C_RED" "$C_RESET" "$mp" "$NAS_HOST" "$remote"
       fi
     done < <(nas_shares)
+    if usb_on; then
+      printf '\n%sUSB drives%s  pooled at %s' "$C_BOLD" "$C_RESET" "${USB_ROOT:-/mnt/usb}"
+      if mountpoint -q "${USB_ROOT:-/mnt/usb}"; then
+        printf '  %s\n' "$(df -h --output=avail,size "${USB_ROOT:-/mnt/usb}" | tail -1 | awk '{print $1" free of "$2}')"
+      else printf '  %s(not mounted)%s\n' "$C_RED" "$C_RESET"; fi
+      while IFS=$'\t' read -r fs uuid mp; do
+        if mountpoint -q "$mp" && timeout 10 stat -t "$mp" >/dev/null 2>&1; then
+          printf '  %sonline %s  %-28s %-5s  %s\n' "$C_GREEN" "$C_RESET" "$mp" "$fs" \
+            "$(df -h --output=used,size "$mp" | tail -1 | awk '{print $1" / "$2}')"
+        elif [[ -e /dev/disk/by-uuid/$uuid ]]; then
+          printf '  %soffline%s  %-28s %-5s  connected but not mounted (locked)\n' "$C_RED" "$C_RESET" "$mp" "$fs"
+        else
+          printf '  %soffline%s  %-28s %-5s  not connected (locked)\n' "$C_RED" "$C_RESET" "$mp" "$fs"
+        fi
+      done < <(usb_disks)
+    fi
     if command -v tailscale >/dev/null 2>&1; then
       printf '\n%sTailscale%s\n  %s\n' "$C_BOLD" "$C_RESET" \
         "$(tailscale status --self --peers=false 2>/dev/null | head -1 || echo 'not connected')"

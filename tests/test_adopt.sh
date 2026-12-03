@@ -5,6 +5,7 @@ set -uo pipefail
 cd "$(dirname "$0")/.." || exit 1
 fail=0
 check() { if [[ $2 == "$3" ]]; then echo "ok   $1"; else echo "FAIL $1: got '$2' want '$3'"; fail=1; fi; }
+truth() { local what=$1; shift; if "$@"; then echo "ok   $what"; else echo "FAIL $what"; fail=1; fi; }
 T="$(mktemp -d)"
 # shellcheck disable=SC2329  # called by the trap
 cleanup() { [[ -n $T && $T == /tmp/* ]] && rm -rf -- "$T"; }

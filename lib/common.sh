@@ -205,6 +205,34 @@ nas_shares() {
   done
 }
 
+# USB hard drives (USB=yes): each drive in USB_DISKS ("fstype:UUID") is mounted on its own
+# folder under USB_DISK_ROOT, and mergerfs pools them at USB_ROOT.
+usb_on() { [[ ${USB:-no} =~ ^(1|y|yes|true|on)$ && -n ${USB_DISKS:-} ]]; }
+usb_disk_mp() {   # usb_disk_mp UUID -> /mnt/disks/usb-1a2b3c4d
+  local s=${1//[^A-Za-z0-9]/}; s=${s,,}
+  printf '%s/usb-%s' "${USB_DISK_ROOT:-/mnt/disks}" "${s:0:8}"
+}
+# One line per drive: "fstype<TAB>UUID<TAB>mountpoint"
+usb_disks() {
+  usb_on || return 0
+  local e
+  for e in $USB_DISKS; do printf '%s\t%s\t%s\n' "${e%%:*}" "${e#*:}" "$(usb_disk_mp "${e#*:}")"; done
+}
+
+# The pool is only usable with every drive in it: while one is missing, its locked folder on
+# the system disk is still a branch, and writes that land there fail
+usb_pool_ok() {
+  local fs uuid mp
+  mountpoint -q "${USB_ROOT:-/mnt/usb}" || return 1
+  while IFS=$'\t' read -r fs uuid mp; do mountpoint -q "$mp" || return 1; done < <(usb_disks)
+  timeout 15 stat -t "${USB_ROOT:-/mnt/usb}" >/dev/null 2>&1
+}
+
+# Every storage mountpoint nebula looks after: NAS shares, the USB pool, then each USB drive
+storage_mountpoints() {
+  { nas_shares | cut -f2; usb_on && echo "${USB_ROOT:-/mnt/usb}"; usb_disks | cut -f3; } | sed '/^$/d'
+}
+
 # A URL with its login hidden: rest:http://user:pass@host/ -> rest:http://***@host/
 mask_url() { sed -E 's#(://)[^@/]+@#\1***@#' <<<"$1"; }
 
