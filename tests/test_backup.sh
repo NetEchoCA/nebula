@@ -108,11 +108,15 @@ check "damaged data: one alert naming the fix" "$(grep -c 'nebula backup repair'
 pack=$(find "$RESTIC_REPOSITORY/data" -type f -printf '%s %p\n' | sort -n | tail -1 | cut -d' ' -f2)
 chmod u+w "$pack"
 python3 -c "import sys; f=open(sys.argv[1],'r+b'); f.seek(40); b=f.read(16); f.seek(40); f.write(bytes(x^0xff for x in b))" "$pack"
+idx=$(find "$RESTIC_REPOSITORY/index" -type f | head -1)     # a damaged index hides the rest at first
+chmod u+w "$idx"
+python3 -c "import sys; f=open(sys.argv[1],'r+b'); f.seek(40); b=f.read(16); f.seek(40); f.write(bytes(x^0xff for x in b))" "$idx"
 truth "the damage is seen" bash -c '! restic check --read-data >/dev/null 2>&1'
 bash bin/nebula-backup repair >"$T/repair.log" 2>&1 || { cat "$T/repair.log"; echo "FAIL repair"; fail=1; }
 truth "repaired: the backup checks clean" restic check --read-data -q
 truth "repaired: damaged file kept aside" bash -c "ls '$T'/state/repair-*/* >/dev/null 2>&1"
 truth "repaired: a fresh backup was taken" grep -q "sonarr backed up" "$T/repair.log"
+truth "repaired: index rebuilt, then the data file" bash -c "grep -q 'rebuilding the index' '$T/repair.log' && grep -q 'damaged file' '$T/repair.log'"
 check "repaired: sonarr restorable" "$(restic dump latest --tag app:sonarr "$T/appdata/sonarr/sonarr.db")" "db"
 bash bin/nebula-backup run >/dev/null 2>&1 || true
 check "repaired: 'readable again' sent once" "$(grep -c 'readable again' "$T/sent")" "1"

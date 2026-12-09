@@ -410,25 +410,34 @@ cmd_repair() {
   share_ok || { log "The backup share ($SHARE) isn't reachable"; return 1; }
   exec 8>"$STATE/backup.lock"
   flock -n 8 || { log "A backup is running – try again when it's done"; return 1; }
-  local dir out ids
+  local dir out ids round fixed=0
   dir="$STATE/repair-$(date +%Y%m%d-%H%M%S)"
   mkdir -p "$dir" && cd "$dir" || return 1
-  log "Repair: reading all the backup data on the NAS (this can take a while)"
-  out=$(restic check --read-data 2>&1); printf '%s\n' "$out" | tail -n 25
-  if grep -q "no errors were found" <<<"$out"; then
-    log "Repair: no damage found"; rmdir "$dir" 2>/dev/null; return 0
-  fi
-  ids=$(sed -n 's/.*restic repair packs \([0-9a-f][0-9a-f ]*\).*/\1/p' <<<"$out" | head -1)
-  if [[ -n $ids ]]; then
-    log "Repair: saving what's readable from the damaged file(s); the originals are kept in $dir"
-    # shellcheck disable=SC2086  # one argument per pack ID
-    restic repair packs $ids || { log "Repair: couldn't repair the damaged files"; return 1; }
-  else
-    restic repair index || return 1
-  fi
-  log "Repair: removing what was lost from the snapshots"
-  restic repair snapshots --forget || return 1
-  restic check || { log "Repair: the backup still has problems – see above"; return 1; }
+  # Each round reads everything and fixes what it found; a damaged index hides the rest of
+  # the damage until it's rebuilt, so a few rounds may be needed.
+  for round in 1 2 3 4; do
+    log "Repair: reading all the backup data on the NAS (this can take a while)"
+    out=$(restic check --read-data 2>&1); printf '%s\n' "$out" | tail -n 25
+    if grep -q "no errors were found" <<<"$out"; then
+      ((fixed)) || { log "Repair: no damage found"; rmdir "$dir" 2>/dev/null; return 0; }
+      break
+    fi
+    ((round < 4)) || { log "Repair: the backup still has problems – see above"; return 1; }
+    fixed=1
+    if grep -q "restic repair index" <<<"$out"; then
+      log "Repair: rebuilding the index"
+      restic repair index || return 1
+      continue
+    fi
+    ids=$(sed -n 's/.*restic repair packs \([0-9a-f][0-9a-f ]*\).*/\1/p' <<<"$out" | head -1)
+    if [[ -n $ids ]]; then
+      log "Repair: saving what's readable from $(wc -w <<<"$ids") damaged file(s); the originals are kept in $dir"
+      # shellcheck disable=SC2086  # one argument per pack ID
+      restic repair packs $ids || { log "Repair: couldn't repair the damaged files"; return 1; }
+    fi
+    log "Repair: removing what was lost from the snapshots"
+    restic repair snapshots --forget || return 1
+  done
   flock -u 8; exec 8>&-
   log "Repair done – backing up again so nothing is missing"
   cmd_run
