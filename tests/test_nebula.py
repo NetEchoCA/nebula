@@ -272,6 +272,8 @@ class HomepageTests(EngineTest):
         self.assertEqual(flat["Plex"]["widget"]["url"], "http://192.168.1.50:32400")
         self.assertEqual(flat["Plex"]["href"], "http://192.168.1.50:32400/web")
         self.assertNotIn("widget", flat["Jellyfin"])        # no key yet
+        self.assertTrue(flat["Radarr"]["icon"].endswith("/radarr-light.png"))   # readable on the dark background
+        self.assertEqual(n.CATALOG["seerr"]["icon"], "seerr.png")
         self.assertIn("VPN", flat)
         widgets = yaml.safe_load((d / "widgets.yaml").read_text())
         self.assertEqual([next(iter(w)) for w in widgets], ["search", "datetime", "resources"])   # no weather set
@@ -359,7 +361,8 @@ class HomepageRefreshTests(EngineTest):
                                            "layout:\n  Media:\n    style: row\n    columns: 2\n")
         (cfg / "services.yaml").write_text("- Admin:\n    - Docker Manager:\n        icon: docker.png\n"
                                            "    - Cockpit:\n        icon: cockpit.png\n    - Plex:\n        icon: plex.png\n"
-                                           "    - NAS:\n        icon: \"synology.png\"\n")
+                                           "    - NAS:\n        icon: \"synology.png\"\n"
+                                           "    - Radarr:\n        icon: radarr\n    - Requests:\n        icon: overseerr.png\n")
         vols = [f"      - {cfg}:/app/config", "      - /var/run/docker.sock:/var/run/docker.sock:ro"]
         mounts = [{"Source": str(cfg), "Destination": "/app/config"}]
         if with_images:
@@ -390,6 +393,8 @@ class HomepageRefreshTests(EngineTest):
         self.assertIn("cockpit-light.png", sv)
         self.assertIn("icon: plex.png", sv)
         self.assertIn('icon: "synology-dsm.png"', sv)                 # quoted names too
+        self.assertIn("icon: https://cdn.jsdelivr.net/gh/selfhst/icons/png/radarr-light.png", sv)
+        self.assertIn("icon: seerr.png", sv)                          # Overseerr's icon becomes Seerr's
         for f in (cfg / "settings.yaml", cfg / "services.yaml", d / "compose.yml"):
             self.assertTrue(f.with_name(f.name + ".before-nebula-bg").exists(), f)
         before = {f: f.read_text() for f in (cfg / "settings.yaml", cfg / "services.yaml", d / "compose.yml")}

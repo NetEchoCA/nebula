@@ -74,6 +74,9 @@ def warn(msg: str) -> None:
 
 # --------------------------------------------------------------------------- catalog
 # port = host port, cport = port other containers use, sub = subdomain for NPM
+# Light versions (selfh.st) of icons that are dark circles and vanish on nebula's dark background.
+LIGHT_ICON = "https://cdn.jsdelivr.net/gh/selfhst/icons/png/{}-light.png"
+
 CATALOG: dict[str, dict] = {
     "homepage":    dict(port=3000, cport=3000, sub="home", title="Homepage"),
     "plex":        dict(port=32400, cport=32400, sub="plex", title="Plex", group="Media",
@@ -81,9 +84,9 @@ CATALOG: dict[str, dict] = {
     "jellyfin":    dict(port=8096, cport=8096, sub="jellyfin", title="Jellyfin", group="Media",
                         icon="jellyfin.png", desc="Movies, TV & music"),
     "seerr":       dict(port=5055, cport=5055, sub="requests", title="Seerr", group="Media",
-                        icon="overseerr.png", desc="Request movies & shows"),
+                        icon="seerr.png", desc="Request movies & shows"),
     "tautulli":    dict(port=8181, cport=8181, sub="tautulli", title="Tautulli", group="Media",
-                        icon="tautulli.png", desc="Plex stats & history"),
+                        icon=LIGHT_ICON.format("tautulli"), desc="Plex stats & history"),
     "immich":      dict(port=2283, cport=2283, sub="photos", title="Immich", group="Media",
                         icon="immich.png", desc="Photos & videos", host="immich-server",
                         container="immich_server"),
@@ -91,7 +94,7 @@ CATALOG: dict[str, dict] = {
                         icon="sonarr.png", desc="TV shows", arr="v3", cat_field="tvCategory",
                         cat="tv", lib="LIB_TV"),
     "radarr":      dict(port=7878, cport=7878, sub="radarr", title="Radarr", group="Library",
-                        icon="radarr.png", desc="Movies", arr="v3", cat_field="movieCategory",
+                        icon=LIGHT_ICON.format("radarr"), desc="Movies", arr="v3", cat_field="movieCategory",
                         cat="movies", lib="LIB_MOVIES"),
     "lidarr":      dict(port=8686, cport=8686, sub="lidarr", title="Lidarr", group="Library",
                         icon="lidarr.png", desc="Music", arr="v1", cat_field="musicCategory",
@@ -2378,6 +2381,12 @@ DARK_ICONS = {
     "docker": "docker-engine",
     "cockpit.png": "https://cdn.jsdelivr.net/gh/selfhst/icons/png/cockpit-light.png",
     "cockpit": "https://cdn.jsdelivr.net/gh/selfhst/icons/png/cockpit-light.png",
+    "radarr.png": LIGHT_ICON.format("radarr"),
+    "radarr": LIGHT_ICON.format("radarr"),
+    "tautulli.png": LIGHT_ICON.format("tautulli"),
+    "tautulli": LIGHT_ICON.format("tautulli"),
+    "overseerr.png": "seerr.png",       # Overseerr became Seerr (2026); old dashboards keep its icon
+    "overseerr": "seerr",
 }
 REFRESH_MARK = "before-nebula-bg"
 
