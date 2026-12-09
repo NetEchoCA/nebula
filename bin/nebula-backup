@@ -6,6 +6,8 @@
 #   nebula-backup status         last backup, size, snapshots, second copy
 #   nebula-backup snapshots      list the snapshots
 #   nebula-backup check          verify the backup data (reads a sample)
+#   nebula-backup repair         damaged data on the NAS: keep what's readable, drop the rest,
+#                                then back up again (the nightly run says when it's needed)
 #   nebula-backup key            show the SSH key + the command to run on the second server
 #   nebula-backup password       change the backup password (both copies)
 #   nebula-backup restore [NAME] [--offsite]
@@ -217,7 +219,15 @@ cmd_run() {
   rm -rf "$STAGING"
 
   # 3. keep 7 daily / 4 weekly / 3 monthly (by default) and stay under BACKUP_MAX_SIZE
-  forget || errors=$((errors + 1))
+  local ferr
+  if ferr=$(forget 2>&1); then
+    ok_alert backup-damaged "Backup data readable again" "The NAS copy's damaged part was repaired."
+  else
+    printf '%s\n' "$ferr" >&2; errors=$((errors + 1))
+    if grep -qiE 'ciphertext verification failed|decrypting blob|does not match|damaged pack' <<<"$ferr"; then
+      fail_alert backup-damaged "Part of the NAS backup is damaged" "New backups still work, but old ones can't be cleaned up. Fix: sudo nebula backup repair"
+    fi
+  fi
   local bytes max
   bytes=$(repo_bytes); max=$(numfmt --from=iec "${BACKUP_MAX_SIZE:-20G}" 2>/dev/null || echo 21474836480)
   if ((bytes > max)); then
@@ -392,13 +402,46 @@ print("\n".join(sorted({t[4:] for s in json.load(sys.stdin) for t in s.get("tags
   ((failed == 0))
 }
 
+# Damaged data in the NAS copy (a bad disk sector, a write cut off): save the readable part
+# of each damaged pack file, drop what's lost from the snapshots, check, then back up again
+# so everything still on the server is complete in the newest snapshot. The damaged files
+# are kept in $STATE/repair-<time>.
+cmd_repair() {
+  share_ok || { log "The backup share ($SHARE) isn't reachable"; return 1; }
+  exec 8>"$STATE/backup.lock"
+  flock -n 8 || { log "A backup is running – try again when it's done"; return 1; }
+  local dir out ids
+  dir="$STATE/repair-$(date +%Y%m%d-%H%M%S)"
+  mkdir -p "$dir" && cd "$dir" || return 1
+  log "Repair: reading all the backup data on the NAS (this can take a while)"
+  out=$(restic check --read-data 2>&1); printf '%s\n' "$out" | tail -n 25
+  if grep -q "no errors were found" <<<"$out"; then
+    log "Repair: no damage found"; rmdir "$dir" 2>/dev/null; return 0
+  fi
+  ids=$(sed -n 's/.*restic repair packs \([0-9a-f][0-9a-f ]*\).*/\1/p' <<<"$out" | head -1)
+  if [[ -n $ids ]]; then
+    log "Repair: saving what's readable from the damaged file(s); the originals are kept in $dir"
+    # shellcheck disable=SC2086  # one argument per pack ID
+    restic repair packs $ids || { log "Repair: couldn't repair the damaged files"; return 1; }
+  else
+    restic repair index || return 1
+  fi
+  log "Repair: removing what was lost from the snapshots"
+  restic repair snapshots --forget || return 1
+  restic check || { log "Repair: the backup still has problems – see above"; return 1; }
+  flock -u 8; exec 8>&-
+  log "Repair done – backing up again so nothing is missing"
+  cmd_run
+}
+
 case ${1:-} in
   run) cmd_run ;;
+  repair) cmd_repair ;;
   restore) shift; cmd_restore "$@" ;;
   status) cmd_status ;;
   snapshots) restic snapshots --host "$NAME" ;;
   check) restic check --read-data-subset=5% ;;
   key) cmd_key ;;
   password) cmd_password ;;
-  *) sed -n '2,15p' "$SELF" | sed 's/^# \{0,1\}//'; exit 1 ;;
+  *) sed -n '2,17p' "$SELF" | sed 's/^# \{0,1\}//'; exit 1 ;;
 esac

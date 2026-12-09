@@ -94,6 +94,29 @@ check "offsite restore: app folder back" "$(cat "$T/home/docker/sonarr/compose.y
 truth "offsite restore: said where from" grep -q "second copy" "$T/restore2.log"
 export RESTIC_REPOSITORY="$T/nas/backups/nebula/nebula-test" RESTIC_PASSWORD='Admin Pass 1!'
 
+
+# damaged data on the NAS (Sarah's server, Dec 2026): the nightly cleanup can't read a pack,
+# says so once, and `repair` saves the rest and backs up again
+REAL_RESTIC=$(command -v restic)
+mkdir -p "$T/fakebin"
+printf '#!/bin/sh\ncase " $* " in *" forget "*) echo "Fatal: decrypting blob <data/0c735a62> from c32b56a5 failed: ciphertext verification failed" >&2; exit 1 ;; esac\nexec %s "$@"\n' "$REAL_RESTIC" >"$T/fakebin/restic"
+chmod +x "$T/fakebin/restic"
+: >"$T/sent"
+PATH="$T/fakebin:$PATH" bash bin/nebula-backup run >"$T/damaged.log" 2>&1 || true
+PATH="$T/fakebin:$PATH" bash bin/nebula-backup run >>"$T/damaged.log" 2>&1 || true
+check "damaged data: one alert naming the fix" "$(grep -c 'nebula backup repair' "$T/sent")" "1"
+pack=$(find "$RESTIC_REPOSITORY/data" -type f -printf '%s %p\n' | sort -n | tail -1 | cut -d' ' -f2)
+chmod u+w "$pack"
+python3 -c "import sys; f=open(sys.argv[1],'r+b'); f.seek(40); b=f.read(16); f.seek(40); f.write(bytes(x^0xff for x in b))" "$pack"
+truth "the damage is seen" bash -c '! restic check --read-data >/dev/null 2>&1'
+bash bin/nebula-backup repair >"$T/repair.log" 2>&1 || { cat "$T/repair.log"; echo "FAIL repair"; fail=1; }
+truth "repaired: the backup checks clean" restic check --read-data -q
+truth "repaired: damaged file kept aside" bash -c "ls '$T'/state/repair-*/* >/dev/null 2>&1"
+truth "repaired: a fresh backup was taken" grep -q "sonarr backed up" "$T/repair.log"
+check "repaired: sonarr restorable" "$(restic dump latest --tag app:sonarr "$T/appdata/sonarr/sonarr.db")" "db"
+bash bin/nebula-backup run >/dev/null 2>&1 || true
+check "repaired: 'readable again' sent once" "$(grep -c 'readable again' "$T/sent")" "1"
+
 # offline share: nothing written, one alert
 export NEBULA_BACKUP_NO_MOUNTCHECK=0
 truth "refuses when the share isn't mounted" bash -c '! bash bin/nebula-backup run >/dev/null 2>&1' 
